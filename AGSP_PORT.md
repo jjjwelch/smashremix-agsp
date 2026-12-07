@@ -49,3 +49,17 @@ list is not reachable from this sandbox yet; the bass `-sym` output gives Remix'
    SSB-X port is a different input format and cannot be reused as is).
 2. Speed on 2x Cortex-A7 is unknown until it renders; Remix is heavier than vanilla.
 3. Remix needs 8 MB RAM (expansion pak) and a larger ROM (62.5 MB): memory on the console must be checked.
+
+## M1 status (recompile)
+- `tools/recomp/gen_symbols.py --decomp <ssb-decomp-re> --rom <rom.z64> --out <dir>` writes `symbols.toml` for N64Recomp
+  (69 sections: entry, main, scmanager, ovl0..ovl65; ~7,100 functions). Function starts come from the decomp's symbols
+  (segment-attributed for overlays that share a vram range), jal targets, function pointers (data words, lui/addiu pairs),
+  with guessed starts dropped when a jump table or a branch spans them; RSP microcode blobs (`textbin`) are excluded.
+- N64Recomp (built in /home/claude/n64recomp/build, `cmake --target N64RecompCLI`) recompiles the **vanilla** US ROM with no
+  errors: 7,099 functions, 143 C files, 37 MB. Config used: `[input] entrypoint=0x80000400, symbols_file_path, rom_file_path,
+  output_func_path`.
+- On the Remix ROM (ssb64asm.z64) the vanilla sections go through but the entrypoint fails: Remix patches it to jump into its
+  own code at 0x8046F368. Next: add a Remix section (ROM 0x2C00000 -> vram 0x80400000). `bass -sym` gives 22,828 labels there
+  (9,547 in 0x804xxxxx, 12,236 in 0x805xxxxx) but the block mixes code and data, so function starts need a code/data
+  classifier (top-level labels such as `OS.float_to_int_`, decode check, jr ra pairing).
+- Then the runtime: libultra HLE, F3DEX2 + audio microcode, GLES2 renderer (see risks above).
