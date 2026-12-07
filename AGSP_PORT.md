@@ -15,7 +15,8 @@ loaded at 0x80400000, plus injected files), so none of it can be linked into the
 4. Package in the AGSP Game Tool as a separate game.
 
 ## Milestones
-- [ ] M0 ROM built and verified (needs the ROM from the user)
+- [x] M0 ROM built: `sh tools/arm/build_rom.sh` (xdelta3 + patched ARM9/bass v14) -> `ssb64asm.z64`, 65,536,000 bytes,
+      header "SMASH REMIX". Header CRC is not fixed (not needed to run under a recompiler/emulator that skips the IPL check).
 - [ ] M1 symbols/overlay map for the recompiler
 - [ ] M2 boots to the title screen on qemu
 - [ ] M3 renders on the console
@@ -23,4 +24,9 @@ loaded at 0x80400000, plus injected files), so none of it can be linked into the
 - [ ] M5 AGSP Game Tool entry
 
 ## Status
-Repo cloned and plan written; waiting on the ROM.
+M0 done with the user's vanilla US ROM (sha1 e2929e10...). The repo's bass.exe (v14 with extra directives) is Windows-only and
+wine crashes in this sandbox, so tools/arm/ holds a Linux build recipe: ARM9/bass branch v14 + a patch adding `read8/16/32`,
+`export` and case-insensitive file names (the sources were written on Windows).
+Next (M1): function discovery for N64Recomp. It needs a symbol list (function addresses/sizes) for the vanilla main binary
+(0x80000400, ROM 0x1000), the fixed-address code overlays, and the Remix code at 0x80400000 (ROM 0x02C00000). The decomp's symbol
+list is not reachable from this sandbox yet; the bass `-sym` output gives Remix's own labels.
