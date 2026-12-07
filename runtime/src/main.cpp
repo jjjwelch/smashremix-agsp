@@ -1,4 +1,7 @@
 // main.cpp -- Smash Remix on the console: SDL, pads, audio, then hand over to the recompiled game.
+#include <atomic>
+#include <pthread.h>
+#include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +57,12 @@ static void update_gfx(void*) {}
 static void vi_callback() {}
 static void gfx_init_callback() {}
 
+extern std::atomic<int> g_dl_n, g_pres_n;
+static void* heartbeat(void*) {
+    // every 2 s: whether display lists and presents are still arriving (a stall shows up as the numbers standing still)
+    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented\n", g_dl_n.load(), g_pres_n.load()); }
+    return nullptr;
+}
 static void pump(void*) { pad_poll(); arm_home_poll(); arm_perf_tick(); }
 
 extern "C" int remix_main(int argc, char** argv) {
@@ -76,6 +85,7 @@ extern "C" int remix_main(int argc, char** argv) {
     cfg.error_handling_callbacks = { message_box };
     cfg.threads_callbacks = { nullptr };
 
+    { pthread_t t; pthread_create(&t, nullptr, heartbeat, nullptr); pthread_detach(t); }
     audio_start();
     recomp_run(cfg, pump, nullptr);
     audio_stop();

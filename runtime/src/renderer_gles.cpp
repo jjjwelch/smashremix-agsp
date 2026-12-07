@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -19,6 +20,7 @@ extern "C" {
 #include "arm_glue.h"
 #include "arm_window.h"
 
+std::atomic<int> g_dl_n{0}, g_pres_n{0};
 static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
 }
 
@@ -94,17 +96,23 @@ public:
     float get_resolution_scale() const override { return 1.0f; }
 
     void send_dl(const OSTask* task) override {
+        g_dl_n++;
+        if (g_dl_n <= 6) arm_log("gfx: display list %d begins (data 0x%08x)\n", g_dl_n.load(), (unsigned)task->t.data_ptr);
         begin_frame_state();
         uint32_t dl = (uint32_t)task->t.data_ptr;
         run_dl(dl, 0);
         flush();
         drawn_any = true;
+        if (g_dl_n <= 6) arm_log("gfx: display list %d done, glError 0x%x\n", g_dl_n.load(), (unsigned)glGetError());
     }
 
     void update_screen() override {
         auto* vi = get_vi_regs();
         bool blank = (vi->VI_ORIGIN_REG & 0xFFFFFF) == 0 && !drawn_any;
+        g_pres_n++;
+        if (g_pres_n <= 6) arm_log("gfx: present %d begins (blank %d)\n", g_pres_n.load(), (int)blank);
         present(blank);
+        if (g_pres_n <= 6) arm_log("gfx: present %d done, glError 0x%x\n", g_pres_n.load(), (unsigned)glGetError());
         frames_presented++;
         arm_frame_presented();
     }
