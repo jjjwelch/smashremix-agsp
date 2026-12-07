@@ -190,7 +190,7 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
     {
         unsigned long v = *p;
 
-        if (v >= (unsigned long)&main - 0x1000000 && v < (unsigned long)&main + 0x1000000 && (v & 1) == 0 && v > 0x10000)
+        if (v >= ((unsigned long)&main > 0x1000000 ? (unsigned long)&main - 0x1000000 : 0x10000) && v < (unsigned long)&main + 0x1000000 && (v & 1) == 0 && v > 0x10000)
         {
             n = snprintf(b, sizeof(b), " %08lx", v);
             write(2, b, (size_t)n);

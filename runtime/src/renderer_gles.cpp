@@ -301,7 +301,7 @@ private:
                 s += "(" + a_in(Aa, 'a', cy) + " - " + a_in(Ab, 'a', cy) + ") * " + a_in(Ac, 'c', cy) + " + " + a_in(Ad, 'a', cy) + ");\n";
             };
             if (two) { cycle(a0, b0, c0, d0, Aa0, Ab0, Ac0, Ad0, 0); s += "  cc = clamp(cc, 0.0, 1.0);\n"; cycle(a1, b1, c1, d1, Aa1, Ab1, Ac1, Ad1, 1); }
-            else cycle(a1, b1, c1, d1, Aa1, Ab1, Ac1, Ad1, 1);
+            else cycle(a1, b1, c1, d1, Aa1, Ab1, Ac1, Ad1, 0);      // one cycle: the second set of fields, with TEXEL0 as is
             s += "  cc = clamp(cc, 0.0, 1.0);\n  vec4 pix = cc;\n  float ca = cc.a;\n";
         }
         // alpha test
@@ -342,6 +342,7 @@ private:
                 s += "    float d = A + B; gl_FragColor = vec4(d > 0.0 ? (P * A + M * B) / d : P, 1.0); }\n";
             }
         }
+        if (getenv("GFX_UV")) s += "  gl_FragColor = vec4(vUV0, 0.0, 1.0);\n";
         s += "}\n";
         GLuint f = compile(GL_FRAGMENT_SHADER, s.c_str());
         Prog p{};
@@ -373,7 +374,7 @@ private:
         int bpp_bits = 4 << t.siz;
         const Load& ld = loads[t.tmem & 511];
         if (!ld.valid) { return false; }
-        uint32_t stride = ld.block ? (uint32_t)t.line * 8 : ld.stride;
+        uint32_t stride = ld.block ? (uint32_t)t.line * (t.siz == SIZ_32 ? 16 : 8) : ld.stride;      // RGBA32 keeps half of each texel in each half of TMEM
         if (stride == 0) stride = (uint32_t)((w * bpp_bits + 7) / 8);
         int hmax = 4096 / (int)(stride ? stride : 1); if (hmax < 1) hmax = 1;
         if (h > hmax && ld.block) h = hmax;
@@ -390,7 +391,7 @@ private:
         for (int y = 0; y < h; y++) {
             uint32_t row = ld.src + (uint32_t)y * stride;
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
-            uint32_t sw = (ld.block && (y & 1)) ? 4u : 0u;
+            uint32_t sw = (ld.block && (y & 1)) ? (t.siz == SIZ_32 ? 8u : 4u) : 0u;      // RGBA32: two texels per half word
             for (int x = 0; x < w; x++) {
                 uint32_t r = 0, g = 0, b = 0, a = 255;
                 switch (t.siz) {
@@ -460,6 +461,10 @@ private:
                 for (int x = 0; x < tw; x++) up[(size_t)y * tw + x] = px[(size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)];
             data = up.data();
         }
+        if (getenv("GFX_TEXDUMP")) {
+            static int nd = 0; char fn[64]; snprintf(fn, sizeof fn, "tex_%03d_%dx%d_f%ds%d.ppm", nd++, tw, th, t.fmt, t.siz);
+            if (FILE* f = fopen(fn, "wb")) { fprintf(f, "P6\n%d %d\n255\n", tw, th); for (int i = 0; i < tw * th; i++) { uint32_t c = data[i]; fputc(c & 255, f); fputc((c >> 8) & 255, f); fputc((c >> 16) & 255, f); } fclose(f); }
+        }
         GLuint id; glGenTextures(1, &id);
         glBindTexture(GL_TEXTURE_2D, id);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -491,6 +496,7 @@ private:
     }
 
     void draw_batch() {
+        { static int lim = getenv("GFX_STOP") ? atoi(getenv("GFX_STOP")) : 1 << 30; if ((int)draws >= lim) return; }
         uint32_t cyc = (omH >> 20) & 3;
         bool fillmode = cyc == CYC_FILL;
         Prog* p;
@@ -512,6 +518,13 @@ private:
             if (!t0) { t0 = white_tex(); w0 = h0 = 1; }
             if (!t1) { t1 = white_tex(); w1 = h1 = 1; }
         }
+        if (getenv("GFX_DEBUG") && !fillmode) {
+            const Tile& d = tiles[tex_tile_cur & 7]; const Load& dl = loads[d.tmem & 511];
+            arm_log("draw n=%zu rect=%d cyc=%u cw=%06X/%08X om=%08X/%08X tile%d fmt%d siz%d line%d tmem%d st=(%d,%d)-(%d,%d) sized%d cm%d/%d mask%d/%d  load src=%06X stride=%u block=%d valid=%d tex %dx%d\n",
+                    batch.size() / 3, (int)batch_rect, cyc, cw0, cw1, omH, omL, tex_tile_cur, d.fmt, d.siz, d.line, d.tmem, d.uls, d.ult, d.lrs, d.lrt, d.size_set, d.cms, d.cmt, d.masks, d.maskt, dl.src, dl.stride, dl.block, dl.valid, w0, h0);
+        }
+        if (getenv("GFX_DEBUG") && !fillmode) for (size_t k = 0; k < batch.size() && k < 6; k++)
+            arm_log("   v%zu pos %.3f %.3f %.3f %.3f  col %.2f %.2f %.2f %.2f  st %.3f %.3f\n", k, batch[k].x, batch[k].y, batch[k].z, batch[k].w, batch[k].r, batch[k].g, batch[k].b, batch[k].a, batch[k].s, batch[k].t);
         glUseProgram(p->id);
         // viewport / scissor
         if (batch_rect) glViewport(0, 0, rw, rh);
@@ -848,6 +861,7 @@ private:
                 float dsdx = (int16_t)(h2w >> 16) / 1024.0f, dtdy = (int16_t)(h2w & 0xFFFF) / 1024.0f;
                 uint32_t cyc = (omH >> 20) & 3;
                 if (cyc >= CYC_COPY) { x1 += 1.0f; y1 += 1.0f; dsdx *= 0.25f; }
+                if (getenv("GFX_DEBUG")) arm_log("texrect tile%d (%.2f,%.2f)-(%.2f,%.2f) st=(%.2f,%.2f) dsdx=%.4f dtdy=%.4f cyc=%u\n", tile, x0, y0, x1, y1, s, t, dsdx, dtdy, cyc);
                 int save = tex_tile; tex_tile = tile;
                 float w = x1 - x0, h = y1 - y0;
                 float s1 = s + dsdx * w, t1 = t + dtdy * h;

@@ -85,8 +85,22 @@ extern "C" void cop0_status_write(recomp_context* ctx, gpr value) {
 
 extern "C" gpr cop0_status_read(recomp_context* ctx) { return (gpr)(int32_t)ctx->status_reg; }
 
+// the generated code keeps frame pointers: walk them (addresses resolve with addr2line on remix.arm.unstripped)
+extern "C" void remix_log_backtrace() {
+    void** fp = (void**)__builtin_frame_address(0);
+    char line[400]; int n = snprintf(line, sizeof line, "backtrace:");
+    for (int i = 0; i < 24 && fp && n < 360; i++) {
+        void** next = (void**)fp[0];
+        n += snprintf(line + n, sizeof line - n, " %08lx", (unsigned long)fp[1]);
+        if (next <= fp || (unsigned long)next - (unsigned long)fp > 0x100000) break;
+        fp = next;
+    }
+    arm_log("%s\n", line);
+}
+
 extern "C" void switch_error(const char* func, uint32_t vram, uint32_t jtbl) {
     arm_log("switch-case out of bounds in %s at 0x%08X for jump table at 0x%08X\n", func, vram, jtbl);
+    remix_log_backtrace();
     arm_exit_now();
 }
 

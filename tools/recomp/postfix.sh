@@ -45,7 +45,7 @@ for f, s in texts.items():
         end = ms[i + 1].start() if i + 1 < len(ms) else len(s)
         a = addr_of.get(m.group(1), 0)
         body = s[m.end():end]
-        if a >= 0x80400000:
+        if a >= 0x80400000 or a < 0x80131B00:
             def conv(c, fname=m.group(1)):
                 if c.group(2) not in ovl: return c.group(0)
                 t = addr_of[c.group(2)]
@@ -53,6 +53,13 @@ for f, s in texts.items():
             nb = call.sub(conv, body)
             # (the recompiler itself emits a lookup for some of them)
             nb = re.sub(r"^(\s*)LOOKUP_FUNC\(0x([0-9A-F]{8})\)\(rdram, ctx\);\n(?!\s*remix_hook_tail)", lambda c, fname=m.group(1): c.group(0) + (("%sremix_hook_tail = 1;\n" % c.group(1)) if (fname, int(c.group(2), 16)) in pairs else ""), nb, flags=re.M)
+            # tail transfers to vanilla code that are not overlay lookups (direct names, or mid-function variants)
+            def tailflag(c, fname=m.group(1)):
+                nm = c.group(2)
+                mm = re.search(r"__at_([0-9A-F]{8})$", nm)
+                t = int(mm.group(1), 16) if mm else addr_of.get(nm)
+                return c.group(0) + ("%sremix_hook_tail = 1;\n" % c.group(1) if (t is not None and (fname, t) in pairs) else "")
+            nb = re.sub(r"^(\s*)(\w+)\(rdram, ctx\);\n(?=\s*return;)", tailflag, nb, flags=re.M)
             if nb != body: changed = True
             body = nb
         out.append(s[last:m.end()]); out.append(body); last = end
@@ -61,4 +68,26 @@ for f, s in texts.items():
     if hookfuncs and "remix_hook_tail = 0" not in s or hookfuncs:
         s2 = re.sub(r"^(\s*)(\w+)\(rdram, ctx\);$(?!\n\s*if \(remix_hook_tail\))", lambda c: c.group(0) + ("\n%sif (remix_hook_tail) { remix_hook_tail = 0; return; }" % c.group(1) if c.group(2) in hookfuncs else ""), s, flags=re.M)
         if s2 != s: open(f, "w").write(s2)
+PY
+# Jump tables whose later entries point at Remix code: the recompiler only built cases for the entries inside the function. For the
+# rest, read the entry from RAM (the table is data the game has loaded) and jump through the function lookup.
+python3 - "$1" <<'PY'
+import re, sys, glob, os
+pat = re.compile(r"default: switch_error\(__func__, 0x([0-9A-F]+), 0x([0-9A-F]+)\);")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "funcs_*.c"))):
+    s = open(f).read()
+    if "switch_error(" not in s: continue
+    out = []; last = 0; changed = False
+    for m in pat.finditer(s):
+        head = s[:m.start()]
+        j = head.rfind("// 0x%s: jr" % m.group(1))
+        rs = list(re.finditer(r"ctx->r(\d+) = ADD32\(", head[:j])) if j > 0 else []
+        if not rs: continue
+        r = rs[-1]
+        n = r.group(1)
+        out.append(s[last:m.start()])
+        out.append("default: { ctx->r%s = MEM_W(0, ctx->r%s); LOOKUP_FUNC((int32_t)ctx->r%s)(rdram, ctx); return; }" % (n, n, n))
+        last = m.end(); changed = True
+    if changed:
+        out.append(s[last:]); open(f, "w").write("".join(out))
 PY

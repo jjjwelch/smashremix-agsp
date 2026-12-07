@@ -40,15 +40,16 @@ for fn in glob.glob(f'{work}/RecompiledFuncs/funcs_*.c'):
         if fa: addr_name[int(fa.group(1), 16)] = m.group(1)
         for c in re.finditer(r'// 0x([0-9A-F]{8}): (j|jal) +(?:0x|L_)([0-9A-F]{8})', body):
             a, t = int(c.group(1), 16), int(c.group(3), 16)
-            if 0x80131B00 <= a < 0x80400000 and t >= 0x80400000 and m.group(1) in sec_of:
+            if 0x80000400 <= a < 0x80400000 and t >= 0x80400000 and m.group(1) in sec_of:
                 hook_sections.setdefault(t, set()).add(sec_of[m.group(1)][0]); hook_funcs.setdefault(t, set()).add((sec_of[m.group(1)][0], m.group(1)))
-            if a >= 0x80400000 and 0x80131B00 <= t < 0x80400000:
+            if a >= 0x80400000 and 0x80000400 <= t < 0x80400000:
                 remix_j.setdefault(m.group(1), set()).add(t)
 new_extra = []
 by_name = {s[0]: s for s in secs}
 for faddr, snames in hook_sections.items():
     fname = addr_name.get(faddr)
     for t in sorted(remix_j.get(fname, ())):
+        if t < 0x80131B00: continue
         for sn in snames:
             sec = by_name[sn]
             if sec[1] <= t < sec[1] + sec[2] and t not in {f[1] for f in sec[3]}: new_extra.append('%X %s' % (t, sn))
@@ -87,6 +88,27 @@ for faddr, hf in hook_funcs.items():
         for sn, gname in hf:
             sec = by_name[sn]
             for f in sec[3]:
-                if f[1] == t and base(f[0]) == base(gname): pairs.add((fname, t))
+                if f[1] <= t < f[1] + f[2] and base(f[0]) == base(gname): pairs.add((fname, t))
 open(f'{work}/hooktail.txt', 'w').write(''.join('%s %X\n' % p for p in sorted(pairs)))
 print('hook tails', len(pairs))
+
+# --- jump tables with entries in Remix code (see postfix.sh): those entries must be function starts
+rompath = re.search(r'rom_file_path = "([^"]+)"', open(f'{work}/us.toml').read()).group(1)
+rom = open(rompath, 'rb').read()
+jt = set()
+for fn in glob.glob(f'{work}/RecompiledFuncs/funcs_*.c'):
+    for m in re.finditer(r'switch_error\(__func__, 0x[0-9A-F]+, 0x([0-9A-F]+)\)', open(fn).read()): jt.add(int(m.group(1), 16))
+extra_now = {int(x.split()[0], 16) for x in open(f'{work}/extra.txt') if x.strip() and len(x.split()) == 1}
+added = []
+for j in sorted(jt):
+    if not (0x80000400 <= j < 0x800D6490): continue
+    o = 0x1000 + j - 0x80000400
+    k = 0
+    while o + 4 * k + 4 <= len(rom):
+        v = int.from_bytes(rom[o + 4 * k:o + 4 * k + 4], 'big')
+        if not (0x80000400 <= v < 0x80600000): break
+        if v >= 0x80400000 and v not in extra_now: added.append(v); extra_now.add(v)
+        k += 1
+        if k > 64: break
+if added: open(f'{work}/extra.txt', 'a').write(''.join('%X\n' % x for x in added))
+print('jump-table targets in Remix code added', len(added))
