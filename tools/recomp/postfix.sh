@@ -1,4 +1,5 @@
 #!/bin/bash
+HERE="$(cd "$(dirname "$0")" && pwd)"
 # writes to $zero (data words decoded as code) are not valid C lvalues: evaluate and drop
 cd "$1" && sed -i -E 's/^    0 = (.*);$/    (void)(\1);/' funcs_*.c
 # direct reads of RSP memory (0xA4000000/0xA4001000) and AI_LEN (0xA4500004) can't be mapped in a 16 MB 32-bit address space;
@@ -91,3 +92,6 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "funcs_*.c"))):
     if changed:
         out.append(s[last:]); open(f, "w").write("".join(out))
 PY
+
+# fall-through between split chunks
+python3 "$HERE/fallthrough.py" "$PWD"
