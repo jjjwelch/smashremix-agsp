@@ -38,7 +38,7 @@ static int fakepad() { static int v = getenv("REMIX_FAKEPAD") ? atoi(getenv("REM
 static bool get_input(int n, uint16_t* b, float* x, float* y) {
     if (n < pad_count()) return pad_get(n, b, x, y) != 0;
     if (n < fakepads() && fakepad()) {
-        *x = *y = 0; *b = 0;
+        *x = *y = 0; *b = getenv("REMIX_FAKEBTN") ? (uint16_t)strtol(getenv("REMIX_FAKEBTN"), nullptr, 16) : 0;
         if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 == 0) *b = 0x1000; else if (t % 40 == 20) *b = 0x8000; }
         return true;
     }
@@ -59,9 +59,11 @@ static void vi_callback() {}
 static void gfx_init_callback() {}
 
 extern std::atomic<int> g_dl_n, g_pres_n;
+extern "C" void remix_mq_dump();
 static void* heartbeat(void*) {
+    int beat = 0;
     // every 2 s: whether display lists and presents are still arriving (a stall shows up as the numbers standing still)
-    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented\n", g_dl_n.load(), g_pres_n.load()); }
+    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented\n", g_dl_n.load(), g_pres_n.load()); if (++beat == 3 && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); }
     return nullptr;
 }
 static void pump(void*) { pad_poll(); arm_home_poll(); arm_perf_tick(); }

@@ -49,11 +49,48 @@ extern "C" void osCreateMesgQueue_recomp(uint8_t* rdram, recomp_context* ctx) {
     osCreateMesgQueue(rdram, (int32_t)ctx->r4, (int32_t)ctx->r5, (s32)ctx->r6);
 }
 
+// message-queue trace (remix.ini mqtrace=1): per queue, how many sends and receives completed and which threads are waiting
+#include <map>
+#include <mutex>
+#include <string>
+#include <sys/prctl.h>
+extern "C" int arm_cfg_int(const char* key, int def);
+extern "C" void arm_log(const char* fmt, ...);
+namespace {
+struct MqStat { unsigned sends = 0, recvs = 0, jams = 0; std::map<std::string, int> waiting; };
+std::mutex mq_mu;
+std::map<uint32_t, MqStat> mq_stats;
+bool mq_on() { static int v = arm_cfg_int("mqtrace", 0); return v != 0; }
+std::string thr_name() { char nm[20] = "?"; prctl(PR_GET_NAME, (unsigned long)nm, 0, 0, 0); return nm; }
+}
+extern "C" void remix_mq_dump() {
+    std::lock_guard<std::mutex> l(mq_mu);
+    for (auto& kv : mq_stats) {
+        std::string w;
+        for (auto& t : kv.second.waiting) if (t.second > 0) w += " [" + t.first + " x" + std::to_string(t.second) + "]";
+        arm_log("MQ %08x sends %u jams %u recvs %u waiting:%s\n", kv.first, kv.second.sends, kv.second.jams, kv.second.recvs, w.c_str());
+    }
+}
+
 extern "C" void osRecvMesg_recomp(uint8_t* rdram, recomp_context* ctx) {
+    if (mq_on()) {
+        uint32_t q = (uint32_t)ctx->r4; std::string n = thr_name();
+        if (ctx->r6) { std::lock_guard<std::mutex> l(mq_mu); mq_stats[q].waiting[n]++; }
+        ctx->r2 = osRecvMesg(rdram, (int32_t)ctx->r4, (int32_t)ctx->r5, (s32)ctx->r6);
+        { std::lock_guard<std::mutex> l(mq_mu); auto& st = mq_stats[q]; if (ctx->r6) st.waiting[n]--; st.recvs++; }
+        return;
+    }
     ctx->r2 = osRecvMesg(rdram, (int32_t)ctx->r4, (int32_t)ctx->r5, (s32)ctx->r6);
 }
 
 extern "C" void osSendMesg_recomp(uint8_t* rdram, recomp_context* ctx) {
+    if (mq_on()) {
+        uint32_t q = (uint32_t)ctx->r4; std::string n = thr_name();
+        { std::lock_guard<std::mutex> l(mq_mu); mq_stats[q].waiting["send:" + n]++; }
+        ctx->r2 = osSendMesg(rdram, (int32_t)ctx->r4, (OSMesg)ctx->r5, (s32)ctx->r6);
+        { std::lock_guard<std::mutex> l(mq_mu); auto& st = mq_stats[q]; st.waiting["send:" + n]--; st.sends++; }
+        return;
+    }
     ctx->r2 = osSendMesg(rdram, (int32_t)ctx->r4, (OSMesg)ctx->r5, (s32)ctx->r6);
 }
 
