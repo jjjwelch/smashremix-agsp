@@ -248,3 +248,9 @@ void remix_trace(const char* fmt, ...) {
     arm_log("TRACE %llu %s\n", (unsigned long long)arm_now_ms(), b);
 }
 #endif
+
+// debug aid: fall-through trace (generated with FT_DEBUG=1)
+extern "C" void remix_ft(const char* n, unsigned sp) {
+    static int c;
+    if (c++ < 4000) fprintf(stderr, "FT %s sp=%08x\n", n, sp);
+}

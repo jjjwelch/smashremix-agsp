@@ -83,3 +83,7 @@ void strlen_recomp(uint8_t* rdram, recomp_context* ctx);
 }
 #endif
 #endif
+#ifdef __cplusplus
+extern "C"
+#endif
+void remix_ft(const char* n, unsigned sp);

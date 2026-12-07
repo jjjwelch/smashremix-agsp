@@ -155,6 +155,7 @@ void recomp::overlays::add_loaded_function(int32_t ram, recomp_func_t* func) {
 }
 
 void load_overlay(size_t section_table_index, int32_t ram) {
+    if (getenv("REMIX_TRACE_OVL")) fprintf(stderr, "OVL load section %zu at 0x%08X\n", section_table_index, (uint32_t)ram);
     const SectionTableEntry& section = sections_info.code_sections[section_table_index];
 
     // overlays share RAM: code left by whatever was loaded here before must not stay callable

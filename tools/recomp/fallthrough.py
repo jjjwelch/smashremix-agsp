@@ -3,7 +3,8 @@
 N64Recomp emits each split as a standalone function; a chunk that ends without an unconditional
 jump/return (j, jr, b) falls into the next chunk on hardware, so the generated C must call it.
 usage: fallthrough.py GENDIR"""
-import re, sys, glob
+import re, sys, glob, os
+DBG = bool(os.environ.get('FT_DEBUG'))
 INS = re.compile(r'^\s*// 0x([0-9A-F]{8}):\s+(\S+)')
 FN = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{')
 TERM = {'j', 'jr', 'b', 'break'}
@@ -55,7 +56,7 @@ def main(gen):
             if term: continue
             nxt = first.get(last[0] + 4)
             if nxt and nxt != name:
-                ins.append((b, '    %s(rdram, ctx);\n    return;' % nxt)); n += 1
+                ins.append((b, ('    remix_ft("%s>%s", (unsigned)ctx->r29);\n' % (name, nxt) if DBG else '') + '    %s(rdram, ctx);\n    return;' % nxt)); n += 1
         for b, txt in sorted(ins, reverse=True):
             lines[b:b] = [txt]
         if ins: open(f, 'w').write('\n'.join(lines))
