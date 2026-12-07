@@ -47,7 +47,7 @@ def main(gen):
                 if c and c.group(2) in T and lines[k + 1].strip().startswith('goto after_'):
                     ind = c.group(1)
                     lines[k] = '%s{ uint32_t sp_ = (uint32_t)ctx->r29;' % ind + '\n' + lines[k]
-                    lines[k + 1] = '%s  if ((uint32_t)ctx->r29 != sp_) return; /* callee popped our frame: jal used as a jump */ }\n' % ind + lines[k + 1]
+                    lines[k + 1] = '%s  if (!remix_hook_tail && (uint32_t)ctx->r29 != sp_) return; /* callee popped our frame: jal used as a jump */ }\n' % ind + lines[k + 1]
                     n += 1; dirty = True
         if dirty: open(f, 'w').write('\n'.join(lines))
     print('tail-chunk calls rewritten:', n, '(candidates:', len(T), ')')

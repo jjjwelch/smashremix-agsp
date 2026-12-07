@@ -72,9 +72,11 @@ def main():
         extra = sorted({int(t[0], 16) for t in lines if len(t) == 1})
         # "ADDR SECTION": the address starts a function only in that overlay (they share addresses with others)
         scoped = [(int(t[0], 16), t[1]) for t in lines if len(t) > 1]
-        _ns = {int(x.split()[0], 16) for x in open(a.nosplit) if x.strip()} if a.nosplit else set()
-        scoped = [x for x in scoped if x[0] not in _ns]
-    nosplit = {int(x.split()[0], 16) for x in open(a.nosplit) if x.strip()} if a.nosplit else set()
+        _nl = [x.split() for x in open(a.nosplit) if x.strip()] if a.nosplit else []
+        _ns = {int(t[0], 16) for t in _nl if len(t) == 1}
+        _nss = {(int(t[0], 16), t[1]) for t in _nl if len(t) > 1}
+        scoped = [x for x in scoped if x[0] not in _ns and x not in _nss]
+    nosplit = {int(x.split()[0], 16) for x in open(a.nosplit) if x.strip() and len(x.split()) == 1} if a.nosplit else set()
     extra = [x for x in extra if x not in nosplit]
 
     def seed(ad, why):

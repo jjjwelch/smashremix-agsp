@@ -50,11 +50,12 @@ def main(gen):
         for name, a, b in fs:
             s = seq(lines, a, b)
             if not s: continue
+            end = s[-1][0]                                        # address of the true last instruction
             while len(s) > 1 and s[-1][1] == 'nop': s = s[:-1]   # padding after jr ra
             last = s[-1]
             term = last[1] in TERM or (len(s) > 1 and s[-2][1] in TERM and s[-2][0] + 4 == last[0])
             if term: continue
-            nxt = first.get(last[0] + 4)
+            nxt = first.get(end + 4)
             if nxt and nxt != name:
                 ins.append((b, ('    remix_ft("%s>%s", (unsigned)ctx->r29);\n' % (name, nxt) if DBG else '') + '    %s(rdram, ctx);\n    return;' % nxt)); n += 1
         for b, txt in sorted(ins, reverse=True):

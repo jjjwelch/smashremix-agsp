@@ -63,18 +63,18 @@ print('hooked overlays', len(hooked), 'scoped splits added', len(add))
 
 # --- functions N64Recomp could not analyze: undo the splits in and around them (a split can cut a branch from its target)
 errs = re.findall(r'Error recompiling (\S+)', open(f'{work}/e.txt').read())
-ns = set(open(f'{work}/nosplit.txt').read().split()) if os.path.exists(f'{work}/nosplit.txt') else set()
+ns = set(l.strip() for l in open(f'{work}/nosplit.txt') if l.strip()) if os.path.exists(f'{work}/nosplit.txt') else set()   # 'ADDR' (everywhere) or 'ADDR SECTION'
 n0 = len(ns)
 fv = {f[0]: (f[1], f[2]) for s in secs for f in s[3]}
-scoped_addrs = [int(l.split()[0], 16) for l in open(f'{work}/extra.txt') if len(l.split()) > 1]
+scoped_addrs = [(int(l.split()[0], 16), l.split()[1]) for l in open(f'{work}/extra.txt') if len(l.split()) > 1]
 for e in errs:
     for m in re.finditer(r'_s([0-9A-F]{8})', e): ns.add(m.group(1))
     base = re.sub(r'(_s[0-9A-F]{8})+$|__at_[0-9A-F]{8}$', '', e)
     for nm in (e, base):
         if nm in fv:
             a, z = fv[nm]
-            for t in scoped_addrs:
-                if a - 0x200 <= t < a + z + 0x200: ns.add('%X' % t)
+            for t, tsec in scoped_addrs:
+                if a - 0x200 <= t < a + z + 0x200 and sec_of.get(nm, (None,))[0] == tsec: ns.add('%X %s' % (t, tsec))
 if len(ns) != n0: open(f'{work}/nosplit.txt', 'w').write(''.join(x + '\n' for x in sorted(ns)))
 print('nosplit', len(ns))
 
