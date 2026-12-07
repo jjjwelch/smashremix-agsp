@@ -244,7 +244,7 @@ static void *sample_thread(void *a)
     sa.sa_sigaction = sample_handler;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGUSR2, &sa, NULL);
-    for (;;)
+    for (int round = 0; round < 12; round++)
     {
         DIR *d;
         struct dirent *e;
@@ -276,7 +276,7 @@ static void crash_install(void)
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    if (getenv("REMIX_SAMPLE"))
+    if (getenv("REMIX_SAMPLE") || arm_cfg_int("sample", 0))
     {
         pthread_t t;
         pthread_create(&t, NULL, sample_thread, NULL);
