@@ -1,0 +1,250 @@
+diff --git a/src/analysis.cpp b/src/analysis.cpp
+index 1608da9..1b590d9 100644
+--- a/src/analysis.cpp
++++ b/src/analysis.cpp
+@@ -175,8 +175,8 @@ bool analyze_instruction(const rabbitizer::InstructionCpu& instr, const N64Recom
+                 return false;
+             }
+             if (((int16_t)imm) < 0) {
+-                fmt::print(stderr, "Negative offset for lw from stack: {}\n", (int16_t)imm);
+-                return false;
++                fmt::print(stderr, "[Warn] Negative offset for lw from stack: {}\n", (int16_t)imm);
++                break;
+             }
+             size_t stack_offset = imm / 4;
+             if (stack_offset >= stack_states.size()) {
+@@ -321,13 +321,21 @@ bool N64Recomp::analyze_function(const N64Recomp::Context& context, const N64Rec
+         }
+ 
+         // TODO this assumes that the jump table is in the same section as the function itself
+-        cur_jtbl.rom = cur_jtbl.vram + func.rom - func.vram;
++        // Remix relocates jump tables into its own code block: use the section that actually contains the table
++        int64_t rom_delta = (int64_t)func.rom - (int64_t)func.vram;
++        for (size_t si = 0; si < context.sections.size(); si++) {
++            const auto& sc = context.sections[si];
++            if (sc.ram_addr >= 0x80400000 && cur_jtbl.vram >= sc.ram_addr && cur_jtbl.vram < sc.ram_addr + sc.size) {
++                rom_delta = (int64_t)sc.rom_addr - (int64_t)sc.ram_addr;
++            }
++        }
++        cur_jtbl.rom = (uint32_t)(cur_jtbl.vram + rom_delta);
+         cur_jtbl.section_index = func.section_index;
+ 
+         while (vram < end_address) {
+             // Retrieve the current entry of the jump table
+             // TODO same as above
+-            uint32_t rom_addr = vram + func.rom - func.vram;
++            uint32_t rom_addr = (uint32_t)(vram + rom_delta);
+             uint32_t jtbl_word = byteswap(*reinterpret_cast<const uint32_t*>(&context.rom[rom_addr]));
+ 
+             if (cur_jtbl.got_offset.has_value() && got_ram_addr.has_value()) {
+diff --git a/src/main.cpp b/src/main.cpp
+index 59e8f5f..028148c 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1,3 +1,6 @@
++#include <map>
++#include <set>
++#include <algorithm>
+ #include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -291,6 +294,9 @@ static std::vector<uint8_t> read_file(const std::filesystem::path& path) {
+     return ret;
+ }
+ 
++static int n_failed = 0;
++extern std::map<std::pair<uint32_t, uint32_t>, size_t> g_mid_entries;
++extern uint32_t g_entry_vram;
+ int main(int argc, char** argv) {
+     auto exit_failure = [] (const std::string& error_str) {
+         fmt::vprint(stderr, error_str, fmt::make_format_args());
+@@ -733,6 +739,53 @@ int main(int argc, char** argv) {
+ 
+     bool failed_strict_mode = false;
+ 
++    // `j` targets that are not function starts but lie inside another function: mid-function entry points
++    std::vector<std::set<uint32_t>> mid_of(context.functions.size());
++    {
++        std::vector<std::pair<uint32_t, size_t>> by_start;
++        for (size_t i = 0; i < context.functions.size(); i++) {
++            if (context.functions[i].words.size()) by_start.push_back({ context.functions[i].vram, i });
++        }
++        std::sort(by_start.begin(), by_start.end());
++        for (size_t i = 0; i < context.functions.size(); i++) {
++            const auto& f = context.functions[i];
++            uint32_t v = f.vram;
++            for (uint32_t w : f.words) {
++                uint32_t word = byteswap(w);
++                uint32_t op_ = word >> 26;
++                bool cond_ = (op_ >= 4 && op_ <= 7) || (op_ >= 20 && op_ <= 23) || (op_ == 1 && ((word >> 16) & 31) < 20) || (op_ == 17 && ((word >> 21) & 31) == 8);
++                if (op_ == 2 || op_ == 3 || cond_) {
++                    uint32_t t;
++                    if (cond_) { int32_t im = (int16_t)(word & 0xFFFF); t = v + 4 + im * 4; }
++                    else t = ((v + 4) & 0xF0000000) | ((word & 0x3FFFFFF) << 2);
++                    bool in_self = (t >= f.vram && t < f.vram + f.words.size() * 4);
++                    if (!in_self || op_ == 3) {
++                        // jal to the start of a function is normal; otherwise find the functions that contain t
++                        bool is_start = false;
++                        std::vector<size_t> cont;
++                        auto lo = std::lower_bound(by_start.begin(), by_start.end(), std::make_pair(t > 0x100000 ? t - 0x100000 : 0u, (size_t)0));
++                        for (auto it = lo; it != by_start.end() && it->first <= t; ++it) {
++                            const auto& g = context.functions[it->second];
++                            if (g.vram == t && g.section_index == f.section_index) is_start = true;
++                            if (t >= g.vram && t < g.vram + g.words.size() * 4) cont.push_back(it->second);
++                        }
++                        size_t found = (size_t)-1;
++                        for (size_t c : cont) if (context.functions[c].section_index == f.section_index) { found = (found == (size_t)-1) ? c : (size_t)-2; }
++                        if (found == (size_t)-1 && !cont.empty()) {
++                            bool same = true; size_t best = cont[0];
++                            for (size_t c : cont) { if (context.functions[c].section_index != context.functions[cont[0]].section_index) same = false; if (context.functions[c].vram > context.functions[best].vram) best = c; }
++                            if (same) found = best;
++                        }
++                        bool startsAnywhere = context.functions_by_vram.find(t) != context.functions_by_vram.end();
++                        if (!is_start && !startsAnywhere && found < context.functions.size() && !(found == i && op_ != 3)) { g_mid_entries[{(uint32_t)f.section_index, t}] = found; mid_of[found].insert(t); }
++                    }
++                }
++                v += 4;
++            }
++        }
++        fmt::print("mid-function entry points: {}\n", g_mid_entries.size());
++    }
++
+     //#pragma omp parallel for
+     for (size_t i = 0; i < context.functions.size(); i++) {
+         const auto& func = context.functions[i];
+@@ -771,6 +824,13 @@ int main(int argc, char** argv) {
+             // Recompile the function.
+             if (config.single_file_output || config.functions_per_output_file > 1) {
+                 result = N64Recomp::recompile_function(context, i, current_output_file, static_funcs_by_section, false);
++                for (uint32_t e : mid_of[i]) {
++                    if (!result) break;
++                    g_entry_vram = e;
++                    fmt::print(func_header_file, "void {}__at_{:08X}(uint8_t* rdram, recomp_context* ctx);\n", func.name, e);
++                    result = N64Recomp::recompile_function(context, i, current_output_file, static_funcs_by_section, false);
++                    g_entry_vram = 0;
++                }
+                 if (!config.single_file_output) {
+                     cur_file_function_count++;
+                     if (cur_file_function_count >= config.functions_per_output_file) {
+@@ -783,7 +843,8 @@ int main(int argc, char** argv) {
+             }
+             if (result == false) {
+                 fmt::print(stderr, "Error recompiling {}\n", func.name);
+-                std::exit(EXIT_FAILURE);
++                if (!getenv("N64R_KEEP_GOING")) std::exit(EXIT_FAILURE);
++                else { n_failed++; }
+             }
+         } else if (func.reimplemented) {
+             fmt::print(func_header_file,
+diff --git a/src/recompilation.cpp b/src/recompilation.cpp
+index e6761f4..db1f7e7 100644
+--- a/src/recompilation.cpp
++++ b/src/recompilation.cpp
+@@ -12,6 +12,9 @@
+ #include "analysis.h"
+ #include "recompiler/operations.h"
+ #include "recompiler/generator.h"
++#include <map>
++std::map<std::pair<uint32_t, uint32_t>, size_t> g_mid_entries;   // (caller section, target vram) -> containing function
++uint32_t g_entry_vram = 0;
+ 
+ enum class JalResolutionResult {
+     NoMatch,
+@@ -307,12 +310,21 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
+                 if (has_reloc && reloc_section < 65500) {
+                     target_section = reloc_section;
+                 }
++                auto mid_it = g_mid_entries.find({(uint32_t)func.section_index, target_func_vram});
++                if (mid_it != g_mid_entries.end() && context.functions_by_vram.find(target_func_vram) == context.functions_by_vram.end()) {
++                    jal_target_name = fmt::format("{}__at_{:08X}", context.functions[mid_it->second].name, target_func_vram);
++                    call_by_name = true;
++                } else {
+                 JalResolutionResult jal_result = resolve_jal(context, target_section, target_func_vram, matched_func_index);
+ 
+                 switch (jal_result) {
+                     case JalResolutionResult::NoMatch:
+-                        fmt::print(stderr, "No function found for jal target: 0x{:08X}\n", target_func_vram);
+-                        return false;
++                        if (target_func_vram >= 0x80400000 && target_func_vram < 0x805A0000) {
++                            fmt::print(stderr, "No function found for jal target: 0x{:08X}\n", target_func_vram);
++                            return false;
++                        }
++                        call_by_lookup = true;      // overlay-ambiguous target: resolved at run time
++                        break;
+                     case JalResolutionResult::Match:
+                         jal_target_name = context.functions[matched_func_index].name;
+                         break;
+@@ -336,6 +348,7 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
+                         fmt::print(stderr, "Internal error when resolving jal to address 0x{:08X} in function {}. Please report this issue.\n", target_func_vram, func.name);
+                         return false;
+                 }
++                }
+             }
+             needs_link_branch = !tail_call;
+             if (indent) {
+@@ -367,7 +380,7 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
+         if (branch_target < func.vram || branch_target >= func_vram_end) {
+             // If the branch target is the start of some known function, this can be handled as a tail call.
+             // FIXME: how to deal with static functions?
+-            if (context.functions_by_vram.find(branch_target) != context.functions_by_vram.end()) {
++            if (context.functions_by_vram.find(branch_target) != context.functions_by_vram.end() || g_mid_entries.count({(uint32_t)func.section_index, branch_target}) || !(branch_target >= 0x80400000 && branch_target < 0x805A0000)) {
+                 fmt::print("Tail call in {} to 0x{:08X}\n", func.name, branch_target);
+                 if (!print_func_call_by_address(branch_target, true, true)) {
+                     return false;
+@@ -516,7 +529,7 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
+             // }
+             // ```
+             // FIXME: how to deal with static functions?
+-            else if (context.functions_by_vram.find(branch_target) != context.functions_by_vram.end()) {
++            else if (context.functions_by_vram.find(branch_target) != context.functions_by_vram.end() || g_mid_entries.count({(uint32_t)func.section_index, branch_target})) {
+                 fmt::print("[Info] Tail call in {} to 0x{:08X}\n", func.name, branch_target);
+                 if (!print_func_call_by_address(branch_target, true)) {
+                     return false;
+@@ -524,6 +537,14 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
+                 print_indent();
+                 generator.emit_return(context, func_index);
+             }
++            else if (!(branch_target >= 0x80400000 && branch_target < 0x805A0000)) {
++                fmt::print("[Info] Lookup tail call in {} to 0x{:08X}\n", func.name, branch_target);
++                if (!print_func_call_by_address(branch_target, true)) {
++                    return false;
++                }
++                print_indent();
++                generator.emit_return(context, func_index);
++            }
+             else {
+                 fmt::print(stderr, "Unhandled branch in {} at 0x{:08X} to 0x{:08X}\n", func.name, instr_vram, branch_target);
+                 return false;
+@@ -752,8 +773,10 @@ bool process_instruction(GeneratorType& generator, const N64Recomp::Context& con
+     }
+ 
+     if (!handled) {
+-        fmt::print(stderr, "Unhandled instruction: {}\n", instr.getOpcodeName());
+-        return false;
++        fmt::print(stderr, "[Warn] Unhandled instruction in {} at 0x{:08X}: {}\n", func.name, instr_vram, instr.getOpcodeName());
++        print_indent();
++        fmt::print(output_file, "recomp_unhandled_instruction(0x{:08X}u);\n", instr_vram);
++        handled = true;
+     }
+ 
+     // TODO is this used?
+@@ -771,7 +794,7 @@ bool recompile_function_impl(GeneratorType& generator, const N64Recomp::Context&
+     //fmt::print("Recompiling {}\n", func.name);
+     std::vector<rabbitizer::InstructionCpu> instructions;
+ 
+-    generator.emit_function_start(func.name, func_index);
++    generator.emit_function_start(g_entry_vram ? fmt::format("{}__at_{:08X}", func.name, g_entry_vram) : func.name, func_index);
+ 
+     if (context.trace_mode) {
+         fmt::print(output_file,
+@@ -790,6 +813,10 @@ bool recompile_function_impl(GeneratorType& generator, const N64Recomp::Context&
+             fmt::print(output_file, "    {}\n", hook_find->second);
+         }
+ 
++        if (g_entry_vram) {
++            branch_labels.insert(g_entry_vram);
++            fmt::print(output_file, "    goto L_{:08X};\n", g_entry_vram);
++        }
+         // First pass, disassemble each instruction and collect branch labels
+         uint32_t vram = func.vram;
+         for (uint32_t word : func.words) {

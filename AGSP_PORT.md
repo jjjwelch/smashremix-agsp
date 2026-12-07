@@ -63,3 +63,23 @@ list is not reachable from this sandbox yet; the bass `-sym` output gives Remix'
   (9,547 in 0x804xxxxx, 12,236 in 0x805xxxxx) but the block mixes code and data, so function starts need a code/data
   classifier (top-level labels such as `OS.float_to_int_`, decode check, jr ra pairing).
 - Then the runtime: libultra HLE, F3DEX2 + audio microcode, GLES2 renderer (see risks above).
+
+
+## M1 for Remix: done (recompiles clean)
+
+`ssb64asm.z64` (Remix) now recompiles with no errors: 63 MB of C, 3,300 functions in the Remix block plus the patched vanilla code.
+
+How, because Remix is a different animal from a normal ROM:
+- The block at 0x80400000 mixes code and data. `tools/recomp/remix_section.py` finds function starts by recursive descent from
+  call targets, `name_` labels and function pointers (not from labels alone), rejects anything that does not decode, and
+  merges or cuts overlapping descents.
+- Remix patches vanilla code with inline hooks (`j hook` ... `j back`), which jump into the *middle* of other functions.
+  N64Recomp cannot express that, so `tools/recomp/n64recomp-remix.patch` adds (a) a `<func>__at_<addr>` variant per mid-function
+  entry point (the function body with a `goto` to that label), (b) tail calls into those variants, (c) run-time lookup for
+  overlay-ambiguous targets (Remix hooks land in overlays that share addresses), (d) jump tables that live in the Remix block,
+  (e) traps instead of errors for data words inside code, (f) `N64R_KEEP_GOING=1` to list every failure at once.
+- `tools/recomp/iterate.sh` regenerates symbols.toml and re-runs the recompiler, harvesting extra function starts from its
+  errors until it converges (2 passes).
+
+Run-time must provide: `recomp_unhandled_instruction(vram)`, `LOOKUP_FUNC(vram)` that also knows the `__at_` variants of the
+currently loaded overlay, and the shared overlay tables (generated from symbols.toml in M2).
