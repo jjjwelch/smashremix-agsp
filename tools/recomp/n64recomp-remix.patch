@@ -38,7 +38,7 @@ index 1608da9..1b590d9 100644
  
              if (cur_jtbl.got_offset.has_value() && got_ram_addr.has_value()) {
 diff --git a/src/main.cpp b/src/main.cpp
-index 59e8f5f..028148c 100644
+index 59e8f5f..d4fc49d 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -1,3 +1,6 @@
@@ -136,6 +136,27 @@ index 59e8f5f..028148c 100644
              }
          } else if (func.reimplemented) {
              fmt::print(func_header_file,
+@@ -966,6 +1027,20 @@ int main(int argc, char** argv) {
+                     }
+                 }
+ 
++                // Mid-function entry points (jumped into from other code): emitted as extra entries so run-time lookups find them.
++                {
++                    std::set<std::pair<uint32_t, size_t>> emitted;
++                    for (const auto& me : g_mid_entries) {
++                        uint32_t target = me.first.second;
++                        size_t fi = me.second;
++                        if (context.functions[fi].section_index != section_index || !emitted.insert({target, fi}).second) continue;
++                        const auto& mf = context.functions[fi];
++                        if (mf.name.empty() || mf.ignored || mf.reimplemented || mf.words.empty()) continue;
++                        fmt::print(overlay_file, "    {{ .func = {}__at_{:08X}, .offset = 0x{:08X}, .rom_size = 0x00000000 }},\n",
++                            mf.name, target, target - section.ram_addr);
++                    }
++                }
++
+                 fmt::print(overlay_file, "}};\n");
+ 
+                 // Write the section's relocations.
 diff --git a/src/recompilation.cpp b/src/recompilation.cpp
 index e6761f4..db1f7e7 100644
 --- a/src/recompilation.cpp
