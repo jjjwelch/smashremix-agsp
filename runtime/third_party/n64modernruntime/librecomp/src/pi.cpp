@@ -8,6 +8,7 @@ void remix_trace(const char* fmt, ...);
 #include <string>
 #include <mutex>
 #include "recomp.h"
+#include "librecomp/overlays.hpp"
 #include "librecomp/addresses.hpp"
 #include "librecomp/game.hpp"
 #include "librecomp/files.hpp"
@@ -276,6 +277,8 @@ void do_dma(RDRAM_ARG PTR(OSMesgQueue) mq, gpr rdram_address, uint32_t physical_
         if (physical_addr >= recomp::rom_base) {
             // read cart rom
             recomp::do_rom_read(rdram, rdram_address, physical_addr, size);
+            // code that arrives in RAM becomes callable through the run-time function lookup
+            load_overlays(physical_addr - recomp::rom_base, (int32_t)rdram_address, size);
 
             // Send a message to the mq to indicate that the transfer completed
             ultramodern::enqueue_external_message_src(mq, 0, false, ultramodern::EventMessageSource::Pi);

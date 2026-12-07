@@ -83,3 +83,20 @@ How, because Remix is a different animal from a normal ROM:
 
 Run-time must provide: `recomp_unhandled_instruction(vram)`, `LOOKUP_FUNC(vram)` that also knows the `__at_` variants of the
 currently loaded overlay, and the shared overlay tables (generated from symbols.toml in M2).
+
+## M2 for Remix: the recompiled game boots (headless)
+
+Under qemu-arm (null renderer, dummy SDL) the recompiled Remix ROM boots, runs its threads, loads files, runs the audio
+microcode (RSPRecomp output) and issues one graphics display list per frame, steady at 60 VI/s. Notes for whoever continues:
+
+* `tools/arm/build_remix.py GENDIR OUTDIR` builds `remix.arm` (zig, ARM32 hard-float). GENDIR is N64Recomp's output after
+  `tools/recomp/postfix.sh GENDIR` (fixes writes to $zero, redirects the three chip-register reads into scratch RAM, adds
+  scheduler yields to the audio flag getters).
+* ultramodern switches game threads only when one blocks, so busy-waits on a higher-priority thread need a yield
+  (`yield_self_1ms`), and retrace/audio ticks are coalesced (a slow frame must not fill the scheduler's 8-slot queue: the
+  game sends its tasks with NOBLOCK and would lose them).
+* Overlays register when the DMA that reads their first bytes arrives (`load_overlays` in `do_dma`); the game reads big
+  overlays in 64 KB pieces.
+* Debug aids: `REMIX_SAMPLE=1` (per-thread stack sampler into remix.log; resolve with llvm-addr2line on the unstripped exe),
+  `REMIX_TRACE_MQ=1` / `REMIX_TRACE_SCHED=1` at build time (message-queue and scheduler traces).
+* Next: M3, the F3DEX2 display-list interpreter and GLES2 renderer (`runtime/src/renderer_null.cpp` is the stub it replaces).

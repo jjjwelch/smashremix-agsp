@@ -197,9 +197,11 @@ extern "C" void load_overlays(uint32_t rom, int32_t ram_addr, uint32_t size) {
             return entry.rom_addr < addr;
         }
     );
-    auto upper = std::upper_bound(&sections_info.code_sections[0], &sections_info.code_sections[sections_info.num_code_sections], (uint32_t)(rom + size),
-        [](uint32_t addr, const SectionTableEntry& entry) {
-            return addr < entry.size + entry.rom_addr;
+    // The game loads big overlays in 64 KB pieces, so a section is activated by the DMA that reads its first bytes
+    // (a section need not fit in one DMA). The sections are sorted by rom address.
+    auto upper = std::lower_bound(&sections_info.code_sections[0], &sections_info.code_sections[sections_info.num_code_sections], (uint32_t)(rom + size),
+        [](const SectionTableEntry& entry, uint32_t addr) {
+            return entry.rom_addr < addr;
         }
     );
     // Load the overlays that were found

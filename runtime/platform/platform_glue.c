@@ -631,6 +631,8 @@ int remix_main(int argc, char **argv);
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
     log_open();
     arm_fpu_setup();
     arm_perf_start();

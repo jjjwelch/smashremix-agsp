@@ -437,6 +437,7 @@ L_12A8:
     RSP_MEM_H_STORE(0X46, r24, r26);
     // sh          $2, 0x48($24)
     RSP_MEM_H_STORE(0X48, r24, r2);
+L_12B0:
     // sh          $25, 0x4A($24)
     RSP_MEM_H_STORE(0X4A, r24, r25);
     // j           L_10EC
@@ -1988,22 +1989,23 @@ do_indirect_jump:
         case 0x127C: goto L_127C;
         case 0x1208: goto L_1208;
         case 0x17EC: goto L_17EC;
-        case 0x11C8: goto L_11C8;
-        case 0x1A64: goto L_1A64;
         case 0x119C: goto L_119C;
+        case 0x139C: goto L_139C;
         case 0x10B8: goto L_10B8;
         case 0x1248: goto L_1248;
         case 0x10EC: goto L_10EC;
         case 0x12D4: goto L_12D4;
         case 0x1348: goto L_1348;
         case 0x1104: goto L_1104;
+        case 0x11C8: goto L_11C8;
+        case 0x1A64: goto L_1A64;
+        case 0x12B0: goto L_12B0;
         case 0x11F4: goto L_11F4;
         case 0x1234: goto L_1234;
         case 0x17D4: goto L_17D4;
         case 0x1264: goto L_1264;
         case 0x1144: goto L_1144;
         case 0x1640: goto L_1640;
-        case 0x139C: goto L_139C;
         case 0x1A4C: goto L_1A4C;
         case 0x1A98: goto L_1A98;
         case 0x1C6C: goto L_1C6C;
