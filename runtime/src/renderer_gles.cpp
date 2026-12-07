@@ -631,6 +631,7 @@ private:
             v.t = rd16s(p + 10) * (1.0f / 32.0f) * tex_tc;
             uint8_t c0 = rd8(p + 12), c1 = rd8(p + 13), c2 = rd8(p + 14), c3 = rd8(p + 15);
             if (geom & GM_LIGHTING) {
+                if (i == 0 && getenv("GFX_LIGHTS")) { static int q; if (q++ < 24) { arm_log("LIGHTS n=%d amb %.2f %.2f %.2f", numlights, lights[numlights].r, lights[numlights].g, lights[numlights].b); for (int l = 0; l < numlights; l++) arm_log(" | c %.2f %.2f %.2f d %.2f %.2f %.2f", lights[l].r, lights[l].g, lights[l].b, lights[l].dx, lights[l].dy, lights[l].dz); arm_log("  n0=%d,%d,%d\n", (int8_t)c0, (int8_t)c1, (int8_t)c2); } }
                 float nx = (int8_t)c0, ny = (int8_t)c1, nz = (int8_t)c2;
                 float tx = nx * M.m[0][0] + ny * M.m[1][0] + nz * M.m[2][0];
                 float ty = nx * M.m[0][1] + ny * M.m[1][1] + nz * M.m[2][1];
@@ -768,6 +769,7 @@ private:
                     vp_x = tx - hw; vp_y = ty - hh; vp_w = hw * 2; vp_h = hh * 2; vp_set = true;
                 } else if (idx == 10) {
                     int slot = ofs / 24;
+                    if (getenv("GFX_LIGHTS")) { static int q; if (q++ < 30) arm_log("MOVEMEM light w0=%08x ofs=%u slot=%d rgb %d %d %d dir %d %d %d\n", w0, ofs, slot, rd8(a), rd8(a+1), rd8(a+2), (int8_t)rd8(a+8), (int8_t)rd8(a+9), (int8_t)rd8(a+10)); }
                     if (slot >= 2 && slot - 2 < 9) {
                         Light& L = lights[slot - 2];
                         L.r = rd8(a) / 255.f; L.g = rd8(a + 1) / 255.f; L.b = rd8(a + 2) / 255.f;

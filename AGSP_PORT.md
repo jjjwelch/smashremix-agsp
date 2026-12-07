@@ -17,10 +17,10 @@ loaded at 0x80400000, plus injected files), so none of it can be linked into the
 ## Milestones
 - [x] M0 ROM built: `sh tools/arm/build_rom.sh` (xdelta3 + patched ARM9/bass v14) -> `ssb64asm.z64`, 65,536,000 bytes,
       header "SMASH REMIX". Header CRC is not fixed (not needed to run under a recompiler/emulator that skips the IPL check).
-- [ ] M1 symbols/overlay map for the recompiler
-- [ ] M2 boots to the title screen on qemu
-- [ ] M3 renders on the console
-- [ ] M4 playable match, audio, pads
+- [x] M1 symbols/overlay map for the recompiler
+- [x] M2 boots to the title screen on qemu
+- [x] M3 GLES2 renderer (F3DEX2 HLE, RDP combiner/blender as generated shaders); renders title, menus, a match (verified headless)
+- [ ] M4 playable match on the console: runs 5,000+ frames headless on qemu (menus, tutorial match, data screens); needs real-hardware check (speed, pads, audio)
 - [ ] M5 AGSP Game Tool entry
 
 ## Status
@@ -100,3 +100,21 @@ microcode (RSPRecomp output) and issues one graphics display list per frame, ste
 * Debug aids: `REMIX_SAMPLE=1` (per-thread stack sampler into remix.log; resolve with llvm-addr2line on the unstripped exe),
   `REMIX_TRACE_MQ=1` / `REMIX_TRACE_SCHED=1` at build time (message-queue and scheduler traces).
 * Next: M3, the F3DEX2 display-list interpreter and GLES2 renderer (`runtime/src/renderer_null.cpp` is the stub it replaces).
+
+
+## Runtime-driven loop (how the last gaps were closed)
+Static analysis cannot find every entry point of Remix-hooked code, so the build is iterated against the running game:
+`tools/recomp/cycle.sh [ADDR | "ADDR SECTION" ...]` appends function starts to `extra.txt`, regenerates (iterate.sh + postfix.sh),
+rebuilds the ARM binary and runs it headless under qemu, printing the first `Failed to find function`. Jump-table targets that cannot be
+split off become mid-function entry points (`__at_`, `midforce.txt` / scoped `nosplit.txt`).
+Recompiler problems found and fixed this way (all in tools/recomp):
+- chunks that fall through into the next split function (fallthrough.py)
+- Remix `jal` used as a jump (the callee restores $ra and returns from the caller's caller) -> tailchunks.py checks $sp after such calls
+- hook-return flag (remix_hook_tail) so a hook that ran the rest of the hooked function makes the hook site return
+- overlay-scoped splits and scoped no-split lists (overlays share addresses)
+`tools/recomp/debug_sp.py` wraps calls to report unbalanced stack pointers: the fastest way to find a corrupting chunk.
+
+## Running it
+`Smash Remix.arm` expects `remix.z64` (the built Remix ROM, `sh tools/arm/build_rom.sh`) in its folder; `remix.ini` (renderscale=1|2, perf=1, novsync)
+and `buttons.txt` are optional. Env aids: REMIX_FAKEPAD=1|2 (scripted pad), REMIX_DUMP=n,n (display-list dumps for tools/gfxtest),
+REMIX_NULLGFX, REMIX_TRACE_OVL.
