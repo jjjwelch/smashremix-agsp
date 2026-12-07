@@ -1,0 +1,7 @@
+text_offset = 0x3A2C0
+text_size = 0xC60
+text_address = 0x1080
+rom_file_path = "/home/claude/smashremix-agsp/ssb64asm.z64"
+output_file_path = "/tmp/rsp/aspMain.cpp"
+output_function_name = "aspMain"
+extra_indirect_branch_targets = [0x10ec,0x139c,0x119c,0x1a64,0x11c8,0x17ec,0x1208,0x127c,0x1348,0x1248,0x1c84,0x12d4,0x1384]

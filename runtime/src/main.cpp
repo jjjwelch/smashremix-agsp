@@ -1,0 +1,74 @@
+// main.cpp -- Smash Remix on the console: SDL, pads, audio, then hand over to the recompiled game.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <SDL.h>
+
+extern "C" {
+#include "arm_glue.h"
+#include "pad.h"
+}
+#include "audio.h"
+#include "renderer.h"
+#include "start.h"
+#include "librecomp/rsp.hpp"
+#include "ultramodern/ultramodern.hpp"
+
+extern RspExitReason aspMain(uint8_t* rdram, uint32_t ucode_addr);
+
+// ---- callbacks
+static RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
+    if (task->t.type == M_AUDTASK) return aspMain;
+    return nullptr;     // display lists never come here: ultramodern gives them to the renderer
+}
+
+static std::unique_ptr<ultramodern::renderer::RendererContext> create_ctx(uint8_t* rdram, ultramodern::renderer::WindowHandle w, bool) {
+    return make_renderer(rdram, w);
+}
+
+static void poll_input() { pad_poll(); arm_home_poll(); }
+static bool get_input(int n, uint16_t* b, float* x, float* y) { return pad_get(n, b, x, y) != 0; }
+static void set_rumble(int, bool) {}
+static ultramodern::input::connected_device_info_t device_info(int n) {
+    using namespace ultramodern::input;
+    if (n < pad_count()) return { Device::Controller, Pak::None };
+    return { Device::None, Pak::None };
+}
+static void message_box(const char* msg) { arm_log("error: %s\n", msg); }
+
+static void* create_gfx() { return nullptr; }
+static ultramodern::renderer::WindowHandle create_window(void*) { return nullptr; }
+static void update_gfx(void*) {}
+static void vi_callback() {}
+static void gfx_init_callback() {}
+
+static void pump(void*) { pad_poll(); arm_home_poll(); arm_perf_tick(); }
+
+extern "C" int remix_main(int argc, char** argv) {
+    std::string rom = argc > 1 ? argv[1] : "remix.z64";
+    arm_log("Smash Remix, rom \"%s\"\n", rom.c_str());
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) < 0) {
+        arm_log("SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (!recomp_load_rom(rom.c_str())) return 1;
+    register_game_overlays();
+
+    recomp::Configuration cfg{};
+    cfg.rsp_callbacks = { get_rsp_microcode };
+    cfg.renderer_callbacks = { create_ctx, nullptr };
+    cfg.audio_callbacks = { audio_queue_samples, audio_frames_remaining, audio_set_frequency };
+    cfg.input_callbacks = { poll_input, get_input, set_rumble, device_info };
+    cfg.gfx_callbacks = { create_gfx, create_window, update_gfx };
+    cfg.events_callbacks = { vi_callback, gfx_init_callback };
+    cfg.error_handling_callbacks = { message_box };
+    cfg.threads_callbacks = { nullptr };
+
+    audio_start();
+    recomp_run(cfg, pump, nullptr);
+    audio_stop();
+    arm_perf_restore();
+    arm_log_flush();
+    return 0;
+}
