@@ -30,3 +30,22 @@ wine crashes in this sandbox, so tools/arm/ holds a Linux build recipe: ARM9/bas
 Next (M1): function discovery for N64Recomp. It needs a symbol list (function addresses/sizes) for the vanilla main binary
 (0x80000400, ROM 0x1000), the fixed-address code overlays, and the Remix code at 0x80400000 (ROM 0x02C00000). The decomp's symbol
 list is not reachable from this sandbox yet; the bass `-sym` output gives Remix's own labels.
+
+## M1 findings (symbols and recompiler)
+- Decomp with symbols: https://github.com/VetriTheRetri/ssb-decomp-re (cloned to /home/claude/ssb-decomp in the session).
+  `smashbrothers.us.yaml` (splat) lists the segments: main binary at ROM 0x1000 / vram 0x80000400, and the fixed-address code
+  overlays (symbols/ovl0,1,2,8.txt); `symbols/symbols_us.txt` has ~10,400 names/addresses but NO sizes.
+- N64Recomp (https://github.com/N64Recomp/N64Recomp) reaches the sandbox. Current master has `symbols_file_path` in its toml
+  (metadata without an ELF); the plan is a generator script that turns splat yaml + symbol lists into that file, computing
+  function sizes from the next symbol inside each code segment, and adds the Remix code (ROM 0x02C00000 -> vram 0x80400000)
+  from bass's `-sym` output.
+- Remix patches vanilla code/overlays in place through `OS.patch_start(origin, base)` hooks: the recompiler must run on the
+  *patched* ROM (ssb64asm.z64), which is what we have.
+
+## The big risks (be honest about these)
+1. Recompiled MIPS code needs a runtime: libultra HLE (threads, message queues, scheduler, DMA), the RSP graphics
+   microcode (F3DEX2 display lists) and audio microcode, and an RDP renderer. The stock runtime renderer (RT64) needs
+   Vulkan/D3D12; the console has Mali-400 GLES2, so a new GLES2 display-list renderer is required (the PVR backend of the
+   SSB-X port is a different input format and cannot be reused as is).
+2. Speed on 2x Cortex-A7 is unknown until it renders; Remix is heavier than vanilla.
+3. Remix needs 8 MB RAM (expansion pak) and a larger ROM (62.5 MB): memory on the console must be checked.
