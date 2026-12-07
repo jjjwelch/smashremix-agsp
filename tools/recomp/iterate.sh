@@ -8,7 +8,8 @@ for i in $(seq 1 25); do
   cp "$V" symbols.toml
   python3 "$H/remix_section.py" --rom "$ROM" --sym "$SYM" --toml symbols.toml --extra extra.txt --nosplit nosplit.txt
   rm -rf RecompiledFuncs; mkdir RecompiledFuncs
-  N64R_KEEP_GOING=1 N64Recomp us.toml >o.txt 2>e.txt || true
+  { awk 'NF==2' nosplit.txt; cat midforce.txt 2>/dev/null; } > mid.txt   # no-split / jump-table targets become mid-function entry points
+  N64R_MIDFILE=$W/mid.txt N64R_KEEP_GOING=1 N64Recomp us.toml >o.txt 2>e.txt || true
   n0=$(cat extra.txt nosplit.txt | sort -u | wc -l)
   python3 "$H/harvest.py" "$W"
   n1=$(cat extra.txt nosplit.txt | sort -u | wc -l)

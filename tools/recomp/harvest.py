@@ -49,7 +49,7 @@ by_name = {s[0]: s for s in secs}
 for faddr, snames in hook_sections.items():
     fname = addr_name.get(faddr)
     for t in sorted(remix_j.get(fname, ())):
-        if t < 0x80131B00: continue
+        if t < 0x80000400: continue
         for sn in snames:
             sec = by_name[sn]
             if sec[1] <= t < sec[1] + sec[2] and t not in {f[1] for f in sec[3]}: new_extra.append('%X %s' % (t, sn))
