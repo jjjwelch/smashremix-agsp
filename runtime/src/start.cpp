@@ -254,3 +254,20 @@ extern "C" void remix_ft(const char* n, unsigned sp) {
     static int c;
     if (c++ < 4000) fprintf(stderr, "FT %s sp=%08x\n", n, sp);
 }
+
+
+extern "C" void arm_log(const char*, ...);
+// ---- debug: ring of the last functions entered by each game thread (build with REMIX_INSTR=1), dumped by remix_r17_dump()
+#include <cstdint>
+extern "C" {
+static __thread uint32_t sRing[256];
+static __thread unsigned sRingN;
+__attribute__((no_instrument_function)) void __cyg_profile_func_enter(void* fn, void*) { sRing[sRingN++ & 255] = (uint32_t)(uintptr_t)fn; }
+__attribute__((no_instrument_function)) void __cyg_profile_func_exit(void*, void*) { }
+__attribute__((no_instrument_function)) void remix_r17_dump(uint32_t r17, uint32_t r16, uint32_t r18) {
+    static int once = 0; if (once++) return;
+    char line[2048]; int len = snprintf(line, sizeof(line), "R17 CLOBBER r17=%08x r16=%08x r18=%08x ring(newest first):", r17, r16, r18);
+    for (unsigned i = 0; i < 120 && len < (int)sizeof(line) - 12; i++) len += snprintf(line + len, sizeof(line) - len, " %x", sRing[(sRingN - 1 - i) & 255]);
+    arm_log("%s\n", line);
+}
+}
