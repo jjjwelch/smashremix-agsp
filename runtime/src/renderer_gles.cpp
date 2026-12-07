@@ -389,11 +389,13 @@ private:
         }
         for (int y = 0; y < h; y++) {
             uint32_t row = ld.src + (uint32_t)y * stride;
+            // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
+            uint32_t sw = (ld.block && (y & 1)) ? 4u : 0u;
             for (int x = 0; x < w; x++) {
                 uint32_t r = 0, g = 0, b = 0, a = 255;
                 switch (t.siz) {
                 case SIZ_4: {
-                    uint8_t byte = rd8(row + (x >> 1));
+                    uint8_t byte = rd8(row + ((x >> 1) ^ sw));
                     uint8_t n = (x & 1) ? (byte & 15) : (byte >> 4);
                     hash = fnv(hash, n);
                     if (t.fmt == FMT_CI) { uint16_t c = tlut[(t.palette * 16 + n) & 255]; tlut_color(c, tlut_type, r, g, b, a); }
@@ -401,21 +403,21 @@ private:
                     else { r = g = b = a = n * 17; }
                     break; }
                 case SIZ_8: {
-                    uint8_t v = rd8(row + x);
+                    uint8_t v = rd8(row + (x ^ sw));
                     hash = fnv(hash, v);
                     if (t.fmt == FMT_CI) { uint16_t c = tlut[v]; tlut_color(c, tlut_type, r, g, b, a); }
                     else if (t.fmt == FMT_IA) { r = g = b = (v >> 4) * 17; a = (v & 15) * 17; }
                     else { r = g = b = a = v; }
                     break; }
                 case SIZ_16: {
-                    uint16_t v = (uint16_t)((rd8(row + x * 2) << 8) | rd8(row + x * 2 + 1));
+                    uint16_t v = (uint16_t)((rd8(row + ((x * 2) ^ sw)) << 8) | rd8(row + ((x * 2) ^ sw) + 1));
                     hash = fnv(hash, (uint8_t)v); hash = fnv(hash, (uint8_t)(v >> 8));
                     if (t.fmt == FMT_IA) { r = g = b = v >> 8; a = v & 255; }
                     else if (t.fmt == FMT_YUV) { r = g = b = v >> 8; }
                     else { r = expand5((v >> 11) & 31); g = expand5((v >> 6) & 31); b = expand5((v >> 1) & 31); a = (v & 1) ? 255 : 0; }
                     break; }
                 default: {
-                    r = rd8(row + x * 4); g = rd8(row + x * 4 + 1); b = rd8(row + x * 4 + 2); a = rd8(row + x * 4 + 3);
+                    uint32_t o = row + ((x * 4) ^ sw); r = rd8(o); g = rd8(o + 1); b = rd8(o + 2); a = rd8(o + 3);
                     hash = fnv(hash, (uint8_t)(r ^ g)); hash = fnv(hash, (uint8_t)(b ^ a));
                     break; }
                 }
