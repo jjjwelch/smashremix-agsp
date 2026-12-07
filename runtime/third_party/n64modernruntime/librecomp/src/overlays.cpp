@@ -157,6 +157,11 @@ void recomp::overlays::add_loaded_function(int32_t ram, recomp_func_t* func) {
 void load_overlay(size_t section_table_index, int32_t ram) {
     const SectionTableEntry& section = sections_info.code_sections[section_table_index];
 
+    // overlays share RAM: code left by whatever was loaded here before must not stay callable
+    for (auto it = func_map.begin(); it != func_map.end();) {
+        if ((uint32_t)it->first >= (uint32_t)ram && (uint32_t)it->first < (uint32_t)ram + section.size) it = func_map.erase(it);
+        else ++it;
+    }
     for (size_t function_index = 0; function_index < section.num_funcs; function_index++) {
         const FuncEntry& func = section.funcs[function_index];
         func_map[ram + func.offset] = func.func;
@@ -205,6 +210,9 @@ extern "C" void load_overlays(uint32_t rom, int32_t ram_addr, uint32_t size) {
         }
     );
     // Load the overlays that were found
+#ifdef REMIX_TRACE_MQ
+    fprintf(stderr, "load_overlays rom %08X ram %08X size %X -> %d sections\n", rom, (uint32_t)ram_addr, size, (int)(upper - lower));
+#endif
     for (auto it = lower; it != upper; ++it) {
         load_overlay(std::distance(&sections_info.code_sections[0], it), it->rom_addr - rom + ram_addr);
     }
@@ -371,6 +379,8 @@ extern "C" recomp_func_t * get_function(int32_t addr) {
     auto func_find = func_map.find(addr);
     if (func_find == func_map.end()) {
         fprintf(stderr, "Failed to find function at 0x%08X\n", addr);
+        for (auto& ls : loaded_sections) fprintf(stderr, "  loaded: section %zu at 0x%08X (rom %08X size %X)\n", ls.section_table_index, (uint32_t)ls.loaded_ram_addr,
+            sections_info.code_sections[ls.section_table_index].rom_addr, sections_info.code_sections[ls.section_table_index].size);
         assert(false);
         std::exit(EXIT_FAILURE);
     }

@@ -162,6 +162,8 @@ static void init_game(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
     MEM_W(osMemSize, 0) = 8 * 1024 * 1024;  // the expansion pak: Remix needs it
 }
 
+extern "C" { __thread int remix_hook_tail = 0; }
+
 void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t arg) {
     recomp_context ctx{};
     ctx.r29 = sp;
@@ -173,7 +175,8 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
         arm_log("thread started at 0x%08X, which is not a function\n", (unsigned)addr);
         arm_exit_now();
     }
-    arm_log("thread start: entry 0x%08X sp 0x%08X arg 0x%08X\n", (unsigned)addr, (unsigned)sp, (unsigned)arg);
+    arm_log("thread start: entry 0x%08X sp 0x%08X arg 0x%08X  code %08X %08X %08X\n", (unsigned)addr, (unsigned)sp, (unsigned)arg,
+            (unsigned)MEM_W(0, (gpr)(int32_t)addr), (unsigned)MEM_W(4, (gpr)(int32_t)addr), (unsigned)MEM_W(8, (gpr)(int32_t)addr));
     func(rdram, &ctx);
     arm_log("thread RETURNED: entry 0x%08X\n", (unsigned)addr);
 }

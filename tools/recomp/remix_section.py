@@ -66,9 +66,14 @@ def main():
 
     # --- seeds
     seeds = {}
-    extra = []
+    extra = []; scoped = []
     if a.extra:
-        extra = sorted({int(x.split()[0], 16) for x in open(a.extra) if x.strip() and not x.startswith('#')})
+        lines = [x.split() for x in open(a.extra) if x.strip() and not x.startswith('#')]
+        extra = sorted({int(t[0], 16) for t in lines if len(t) == 1})
+        # "ADDR SECTION": the address starts a function only in that overlay (they share addresses with others)
+        scoped = [(int(t[0], 16), t[1]) for t in lines if len(t) > 1]
+        _ns = {int(x.split()[0], 16) for x in open(a.nosplit) if x.strip()} if a.nosplit else set()
+        scoped = [x for x in scoped if x[0] not in _ns]
     nosplit = {int(x.split()[0], 16) for x in open(a.nosplit) if x.strip()} if a.nosplit else set()
     extra = [x for x in extra if x not in nosplit]
 
@@ -259,6 +264,17 @@ def main():
     for ad in extra:
         if not inblk(ad):
             toml_txt = split_vanilla(toml_txt, ad)
+    for ad, sec in scoped:
+        m = re.search(r'\[\[section\]\]\s*name = "%s"\n.*?(?=\[\[section\]\]|\Z)' % re.escape(sec), toml_txt, re.S)
+        if m:
+            hm = re.search(r'rom = (0x[0-9A-Fa-f]+)\s*vram = (0x[0-9A-Fa-f]+)', m.group(0))
+            ro = int(hm.group(1), 16) + ad - int(hm.group(2), 16) - 4
+            pw = int.from_bytes(rom[ro:ro + 4], 'big') if 0 <= ro < len(rom) else 0
+            op, fn, rs = pw >> 26, pw & 63, (pw >> 21) & 31
+            # the instruction before a new start must not have a delay slot (the start would cut a branch from its slot)
+            if op in (1, 2, 3, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 0 and fn in (8, 9)) or (op == 0x11 and rs == 8):
+                continue
+            toml_txt = toml_txt[:m.start()] + split_vanilla(m.group(0), ad) + toml_txt[m.end():]
     # replace an existing remix section
     toml_txt = re.sub(r'\[\[section\]\]\s*name = "remix".*?\]\n', '', toml_txt, flags=re.S)
     # Remix's boot hook (`j 0x80000438` from syMainThread5) enters the middle of the entry function: split it there

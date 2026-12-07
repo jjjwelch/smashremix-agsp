@@ -8,6 +8,8 @@ extern "C" {
 #endif
 void recomp_unhandled_instruction(uint32_t vram);
 void yield_self_1ms(uint8_t* rdram);
+/* set by Remix code that ends a hooked function by jumping back into it: the hook site then returns too */
+extern __thread int remix_hook_tail;
 void __f_to_ll_recomp(uint8_t* rdram, recomp_context* ctx);
 void __ll_div_recomp(uint8_t* rdram, recomp_context* ctx);
 void __ll_lshift_recomp(uint8_t* rdram, recomp_context* ctx);

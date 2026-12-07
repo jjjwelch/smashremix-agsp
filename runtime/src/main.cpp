@@ -29,11 +29,21 @@ static std::unique_ptr<ultramodern::renderer::RendererContext> create_ctx(uint8_
 }
 
 static void poll_input() { pad_poll(); arm_home_poll(); }
-static bool get_input(int n, uint16_t* b, float* x, float* y) { return pad_get(n, b, x, y) != 0; }
+// REMIX_FAKEPAD=1: pretend a pad is connected; =2 also taps START every few seconds and A in between (headless testing)
+static int fakepad() { static int v = getenv("REMIX_FAKEPAD") ? atoi(getenv("REMIX_FAKEPAD")) : 0; return v; }
+static bool get_input(int n, uint16_t* b, float* x, float* y) {
+    if (n < pad_count()) return pad_get(n, b, x, y) != 0;
+    if (n == 0 && fakepad()) {
+        *x = *y = 0; *b = 0;
+        if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 == 0) *b = 0x1000; else if (t % 40 == 20) *b = 0x8000; }
+        return true;
+    }
+    return false;
+}
 static void set_rumble(int, bool) {}
 static ultramodern::input::connected_device_info_t device_info(int n) {
     using namespace ultramodern::input;
-    if (n < pad_count()) return { Device::Controller, Pak::None };
+    if (n < pad_count() || (n == 0 && fakepad())) return { Device::Controller, Pak::None };
     return { Device::None, Pak::None };
 }
 static void message_box(const char* msg) { arm_log("error: %s\n", msg); }

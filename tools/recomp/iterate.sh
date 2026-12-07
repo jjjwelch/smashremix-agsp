@@ -6,7 +6,7 @@ W=$1; V=$2; ROM=$3; SYM=$4; H=$(cd "$(dirname "$0")" && pwd)
 cd "$W"; touch extra.txt nosplit.txt
 for i in $(seq 1 25); do
   cp "$V" symbols.toml
-  python3 "$H/remix_section.py" --rom "$ROM" --sym "$SYM" --toml symbols.toml --extra extra.txt
+  python3 "$H/remix_section.py" --rom "$ROM" --sym "$SYM" --toml symbols.toml --extra extra.txt --nosplit nosplit.txt
   rm -rf RecompiledFuncs; mkdir RecompiledFuncs
   N64R_KEEP_GOING=1 N64Recomp us.toml >o.txt 2>e.txt || true
   n0=$(cat extra.txt nosplit.txt | sort -u | wc -l)
