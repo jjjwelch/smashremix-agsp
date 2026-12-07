@@ -18,6 +18,8 @@
 extern "C" {
 #include "arm_glue.h"
 #include "arm_window.h"
+
+static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
 }
 
 using namespace ultramodern::renderer;
@@ -342,7 +344,7 @@ private:
                 s += "    float d = A + B; gl_FragColor = vec4(d > 0.0 ? (P * A + M * B) / d : P, 1.0); }\n";
             }
         }
-        if (getenv("GFX_UV")) s += "  gl_FragColor = vec4(vUV0, 0.0, 1.0);\n";
+        if (g_dbg_uv) s += "  gl_FragColor = vec4(vUV0, 0.0, 1.0);\n";
         s += "}\n";
         GLuint f = compile(GL_FRAGMENT_SHADER, s.c_str());
         Prog p{};
@@ -461,7 +463,7 @@ private:
                 for (int x = 0; x < tw; x++) up[(size_t)y * tw + x] = px[(size_t)(y < h ? y : h - 1) * w + (x < w ? x : w - 1)];
             data = up.data();
         }
-        if (getenv("GFX_TEXDUMP")) {
+        if (g_dbg_texdump) {
             static int nd = 0; char fn[64]; snprintf(fn, sizeof fn, "tex_%03d_%dx%d_f%ds%d.ppm", nd++, tw, th, t.fmt, t.siz);
             if (FILE* f = fopen(fn, "wb")) { fprintf(f, "P6\n%d %d\n255\n", tw, th); for (int i = 0; i < tw * th; i++) { uint32_t c = data[i]; fputc(c & 255, f); fputc((c >> 8) & 255, f); fputc((c >> 16) & 255, f); } fclose(f); }
         }
@@ -518,12 +520,12 @@ private:
             if (!t0) { t0 = white_tex(); w0 = h0 = 1; }
             if (!t1) { t1 = white_tex(); w1 = h1 = 1; }
         }
-        if (getenv("GFX_DEBUG") && !fillmode) {
+        if (g_dbg && !fillmode) {
             const Tile& d = tiles[tex_tile_cur & 7]; const Load& dl = loads[d.tmem & 511];
             arm_log("draw n=%zu rect=%d cyc=%u cw=%06X/%08X om=%08X/%08X tile%d fmt%d siz%d line%d tmem%d st=(%d,%d)-(%d,%d) sized%d cm%d/%d mask%d/%d  load src=%06X stride=%u block=%d valid=%d tex %dx%d\n",
                     batch.size() / 3, (int)batch_rect, cyc, cw0, cw1, omH, omL, tex_tile_cur, d.fmt, d.siz, d.line, d.tmem, d.uls, d.ult, d.lrs, d.lrt, d.size_set, d.cms, d.cmt, d.masks, d.maskt, dl.src, dl.stride, dl.block, dl.valid, w0, h0);
         }
-        if (getenv("GFX_DEBUG") && !fillmode) for (size_t k = 0; k < batch.size() && k < 6; k++)
+        if (g_dbg && !fillmode) for (size_t k = 0; k < batch.size() && k < 6; k++)
             arm_log("   v%zu pos %.3f %.3f %.3f %.3f  col %.2f %.2f %.2f %.2f  st %.3f %.3f\n", k, batch[k].x, batch[k].y, batch[k].z, batch[k].w, batch[k].r, batch[k].g, batch[k].b, batch[k].a, batch[k].s, batch[k].t);
         glUseProgram(p->id);
         // viewport / scissor
@@ -631,7 +633,7 @@ private:
             v.t = rd16s(p + 10) * (1.0f / 32.0f) * tex_tc;
             uint8_t c0 = rd8(p + 12), c1 = rd8(p + 13), c2 = rd8(p + 14), c3 = rd8(p + 15);
             if (geom & GM_LIGHTING) {
-                if (i == 0 && getenv("GFX_LIGHTS")) { static int q; if (q++ < 24) { arm_log("LIGHTS n=%d amb %.2f %.2f %.2f", numlights, lights[numlights].r, lights[numlights].g, lights[numlights].b); for (int l = 0; l < numlights; l++) arm_log(" | c %.2f %.2f %.2f d %.2f %.2f %.2f", lights[l].r, lights[l].g, lights[l].b, lights[l].dx, lights[l].dy, lights[l].dz); arm_log("  n0=%d,%d,%d\n", (int8_t)c0, (int8_t)c1, (int8_t)c2); } }
+                if (i == 0 && g_dbg_lights) { static int q; if (q++ < 24) { arm_log("LIGHTS n=%d amb %.2f %.2f %.2f", numlights, lights[numlights].r, lights[numlights].g, lights[numlights].b); for (int l = 0; l < numlights; l++) arm_log(" | c %.2f %.2f %.2f d %.2f %.2f %.2f", lights[l].r, lights[l].g, lights[l].b, lights[l].dx, lights[l].dy, lights[l].dz); arm_log("  n0=%d,%d,%d\n", (int8_t)c0, (int8_t)c1, (int8_t)c2); } }
                 float nx = (int8_t)c0, ny = (int8_t)c1, nz = (int8_t)c2;
                 float tx = nx * M.m[0][0] + ny * M.m[1][0] + nz * M.m[2][0];
                 float ty = nx * M.m[0][1] + ny * M.m[1][1] + nz * M.m[2][1];
@@ -756,6 +758,12 @@ private:
             case G_MOVEWORD: {
                 int idx = (w0 >> 16) & 0xFF; uint32_t off = w0 & 0xFFFF;
                 if (idx == 2) { numlights = (w1 & 0xFFFF) / 24; if (numlights > 7) numlights = 7; }
+                else if (idx == 10) {
+                    /* G_MW_LIGHTCOL: new colour for light slot off/24 (offset 0 is the first light, offset 24*numlights the ambient) */
+                    int slot = off / 24;
+                    if (g_dbg_lights) arm_log("LIGHTCOL off=%u slot=%d rgb %u %u %u\n", off, slot, w1 >> 24, (w1 >> 16) & 255, (w1 >> 8) & 255);
+                    if (off % 24 == 0 && slot < 9) { Light& L = lights[slot]; L.r = (w1 >> 24) / 255.f; L.g = ((w1 >> 16) & 255) / 255.f; L.b = ((w1 >> 8) & 255) / 255.f; }
+                }
                 else if (idx == 6) seg[(off >> 2) & 15] = w1 & 0xFFFFFF;
                 else if (idx == 8) { fog_fm = (int16_t)(w1 >> 16); fog_fo = (int16_t)(w1 & 0xFFFF); }
                 break; }
@@ -769,7 +777,7 @@ private:
                     vp_x = tx - hw; vp_y = ty - hh; vp_w = hw * 2; vp_h = hh * 2; vp_set = true;
                 } else if (idx == 10) {
                     int slot = ofs / 24;
-                    if (getenv("GFX_LIGHTS")) { static int q; if (q++ < 30) arm_log("MOVEMEM light w0=%08x ofs=%u slot=%d rgb %d %d %d dir %d %d %d\n", w0, ofs, slot, rd8(a), rd8(a+1), rd8(a+2), (int8_t)rd8(a+8), (int8_t)rd8(a+9), (int8_t)rd8(a+10)); }
+                    if (g_dbg_lights) { static int q; if (q++ < 30) arm_log("MOVEMEM light w0=%08x ofs=%u slot=%d rgb %d %d %d dir %d %d %d\n", w0, ofs, slot, rd8(a), rd8(a+1), rd8(a+2), (int8_t)rd8(a+8), (int8_t)rd8(a+9), (int8_t)rd8(a+10)); }
                     if (slot >= 2 && slot - 2 < 9) {
                         Light& L = lights[slot - 2];
                         L.r = rd8(a) / 255.f; L.g = rd8(a + 1) / 255.f; L.b = rd8(a + 2) / 255.f;
@@ -863,7 +871,7 @@ private:
                 float dsdx = (int16_t)(h2w >> 16) / 1024.0f, dtdy = (int16_t)(h2w & 0xFFFF) / 1024.0f;
                 uint32_t cyc = (omH >> 20) & 3;
                 if (cyc >= CYC_COPY) { x1 += 1.0f; y1 += 1.0f; dsdx *= 0.25f; }
-                if (getenv("GFX_DEBUG")) arm_log("texrect tile%d (%.2f,%.2f)-(%.2f,%.2f) st=(%.2f,%.2f) dsdx=%.4f dtdy=%.4f cyc=%u\n", tile, x0, y0, x1, y1, s, t, dsdx, dtdy, cyc);
+                if (g_dbg) arm_log("texrect tile%d (%.2f,%.2f)-(%.2f,%.2f) st=(%.2f,%.2f) dsdx=%.4f dtdy=%.4f cyc=%u\n", tile, x0, y0, x1, y1, s, t, dsdx, dtdy, cyc);
                 int save = tex_tile; tex_tile = tile;
                 float w = x1 - x0, h = y1 - y0;
                 float s1 = s + dsdx * w, t1 = t + dtdy * h;
