@@ -1,0 +1,28 @@
+// gfx_gbi.h -- F3DEX2 / RDP command numbers and bit layouts (the parts the renderer uses)
+#pragma once
+#include <cstdint>
+
+enum : uint8_t {
+    G_NOOP = 0x00, G_VTX = 0x01, G_MODIFYVTX = 0x02, G_CULLDL = 0x03, G_BRANCH_Z = 0x04, G_TRI1 = 0x05, G_TRI2 = 0x06,
+    G_QUAD = 0x07, G_LINE3D = 0x08,
+    G_TEXTURE = 0xD7, G_POPMTX = 0xD8, G_GEOMETRYMODE = 0xD9, G_MTX = 0xDA, G_MOVEWORD = 0xDB, G_MOVEMEM = 0xDC,
+    G_LOAD_UCODE = 0xDD, G_DL = 0xDE, G_ENDDL = 0xDF, G_SPNOOP = 0xE0, G_RDPHALF_1 = 0xE1, G_SETOTHERMODE_L = 0xE2,
+    G_SETOTHERMODE_H = 0xE3, G_TEXRECT = 0xE4, G_TEXRECTFLIP = 0xE5, G_RDPLOADSYNC = 0xE6, G_RDPPIPESYNC = 0xE7,
+    G_RDPTILESYNC = 0xE8, G_RDPFULLSYNC = 0xE9, G_SETKEYGB = 0xEA, G_SETKEYR = 0xEB, G_SETCONVERT = 0xEC,
+    G_SETSCISSOR = 0xED, G_SETPRIMDEPTH = 0xEE, G_RDPSETOTHERMODE = 0xEF, G_LOADTLUT = 0xF0, G_RDPHALF_2 = 0xF1,
+    G_SETTILESIZE = 0xF2, G_LOADBLOCK = 0xF3, G_LOADTILE = 0xF4, G_SETTILE = 0xF5, G_FILLRECT = 0xF6,
+    G_SETFILLCOLOR = 0xF7, G_SETFOGCOLOR = 0xF8, G_SETBLENDCOLOR = 0xF9, G_SETPRIMCOLOR = 0xFA, G_SETENVCOLOR = 0xFB,
+    G_SETCOMBINE = 0xFC, G_SETTIMG = 0xFD, G_SETZIMG = 0xFE, G_SETCIMG = 0xFF,
+};
+
+// F3DEX2 geometry mode bits
+enum : uint32_t {
+    GM_ZBUFFER = 1u << 0, GM_SHADE = 1u << 2, GM_CULL_FRONT = 1u << 9, GM_CULL_BACK = 1u << 10, GM_FOG = 1u << 16,
+    GM_LIGHTING = 1u << 17, GM_TEXTURE_GEN = 1u << 18, GM_TEXTURE_GEN_LINEAR = 1u << 19, GM_LOD = 1u << 20,
+    GM_SHADING_SMOOTH = 1u << 21,
+};
+
+// image formats / sizes
+enum { FMT_RGBA = 0, FMT_YUV = 1, FMT_CI = 2, FMT_IA = 3, FMT_I = 4 };
+enum { SIZ_4 = 0, SIZ_8 = 1, SIZ_16 = 2, SIZ_32 = 3 };
+enum { CYC_1 = 0, CYC_2 = 1, CYC_COPY = 2, CYC_FILL = 3 };

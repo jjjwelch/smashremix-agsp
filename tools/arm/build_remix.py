@@ -10,7 +10,7 @@ RT = os.path.join(ROOT, "runtime"); NM = os.path.join(RT, "third_party", "n64mod
 ZIG = [sys.executable, "-m", "ziglang"]
 TARGET = ["-target", "arm-linux-gnueabihf.2.29", "-mcpu=cortex_a7", "-mfloat-abi=hard", "-mfpu=neon-vfpv4"]
 INC = ["-I" + RT + "/include", "-I" + NM + "/ultramodern/include", "-I" + NM + "/librecomp/include", "-I" + NM + "/librecomp/include/librecomp",
-       "-I" + NM + "/librecomp/src", "-I" + NM + "/thirdparty", "-I" + NM + "/thirdparty/concurrentqueue", "-I" + RT + "/platform", "-I" + RT + "/src",
+       "-I" + NM + "/librecomp/src", "-I" + NM + "/thirdparty", "-I" + NM + "/thirdparty/concurrentqueue", "-I" + RT + "/platform", "-I" + RT + "/src", "-I" + RT + "/third_party/gl",
        "-I" + gen, "-I" + sdl, "-I" + sdl + "/include", "-I" + sdl + "/include/SDL2"]
 os.makedirs(out + "/obj", exist_ok=True)
 jobs = []

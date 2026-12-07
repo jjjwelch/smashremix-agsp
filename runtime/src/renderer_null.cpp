@@ -1,5 +1,6 @@
 // renderer_null.cpp -- takes the display lists and draws nothing; for bring-up and headless runs.
 #include <cstdio>
+#include <cstdlib>
 #include "renderer.h"
 extern "C" {
 #include "arm_glue.h"
@@ -25,4 +26,9 @@ private:
     uint32_t frames = 0, dls = 0;
 };
 }
-std::unique_ptr<RendererContext> make_renderer(uint8_t*, WindowHandle) { return std::make_unique<NullRenderer>(); }
+std::unique_ptr<RendererContext> make_gles_renderer(uint8_t* rdram, WindowHandle);
+// the real renderer unless REMIX_NULLGFX is set; with no display (headless, qemu) the null one stands in
+std::unique_ptr<RendererContext> make_renderer(uint8_t* rdram, WindowHandle w) {
+    if (!getenv("REMIX_NULLGFX")) { auto r = make_gles_renderer(rdram, w); if (r) return r; arm_log("gfx: no GL window, using the null renderer\n"); }
+    return std::make_unique<NullRenderer>();
+}
