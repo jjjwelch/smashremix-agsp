@@ -1,3 +1,6 @@
+#ifdef REMIX_TRACE_MQ
+void remix_trace(const char* fmt, ...);
+#endif
 #include <memory>
 #include <fstream>
 #include <array>
@@ -320,6 +323,9 @@ extern "C" void osPiStartDma_recomp(RDRAM_ARG recomp_context* ctx) {
     uint32_t physical_addr = k1_to_phys(devAddr);
 
     debug_printf("[pi] DMA from 0x%08X into 0x%08X of size 0x%08X\n", devAddr, dramAddr, size);
+#ifdef REMIX_TRACE_MQ
+    { static int n = 0; if (n++ < 300) remix_trace("osPiStartDma dev %08X ram %08X size %X mq %08X", devAddr, (unsigned)dramAddr, size, (unsigned)mq); }
+#endif
 
     do_dma(PASS_RDRAM mq, dramAddr, physical_addr, size, direction);
 
@@ -335,6 +341,9 @@ extern "C" void osEPiStartDma_recomp(RDRAM_ARG recomp_context* ctx) {
     uint32_t size = mb->size;
     PTR(OSMesgQueue) mq = mb->hdr.retQueue;
     uint32_t physical_addr = k1_to_phys(devAddr);
+#ifdef REMIX_TRACE_MQ
+    { static int n = 0; if (n++ < 300) remix_trace("osEPiStartDma dev %08X ram %08X size %X mq %08X dir %u", devAddr, (unsigned)dramAddr, size, (unsigned)mq, direction); }
+#endif
 
     debug_printf("[pi] DMA from 0x%08X into 0x%08X of size 0x%08X\n", devAddr, dramAddr, size);
 

@@ -174,7 +174,12 @@ void set_callbacks(
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 
+#ifdef REMIX_TRACE_SCHED
+void remix_trace(const char* fmt, ...);
+#define debug_printf(...) remix_trace(__VA_ARGS__)
+#else
 #define debug_printf(...)
+#endif
 //#define debug_printf(...) printf(__VA_ARGS__);
 
 #endif

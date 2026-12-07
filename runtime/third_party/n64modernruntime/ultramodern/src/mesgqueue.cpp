@@ -1,3 +1,6 @@
+#ifdef REMIX_TRACE_MQ
+void remix_trace(const char* fmt, ...);
+#endif
 #include <bitset>
 #include <thread>
 
@@ -11,7 +14,13 @@ struct QueuedMessage {
     OSMesg mesg;
     bool jam;
     bool requeue_if_blocked;
+    int8_t coalesce;    // >= 0: the source whose "one pending at a time" flag this message holds
 };
+
+// Periodic sources (retrace, audio) must not pile up when the game is slow: a game queue holds only a few messages, and
+// a flood of ticks fills it, so the game's own task messages sent without blocking get dropped. At most one message
+// per source is in flight; a tick that arrives while the previous one is undelivered is skipped, like a missed frame.
+static std::atomic_bool pending_tick[32];
 
 static moodycamel::BlockingConcurrentQueue<QueuedMessage> external_messages {};
 std::bitset<32> requeue_enabled;
@@ -28,11 +37,16 @@ void ultramodern::set_message_queue_control(const ultramodern::MessageQueueContr
 }
 
 void ultramodern::enqueue_external_message_src(PTR(OSMesgQueue) mq, OSMesg msg, bool jam, EventMessageSource src) {
-    external_messages.enqueue({mq, msg, jam, requeue_enabled[static_cast<int>(src)]});
+    int8_t coalesce = -1;
+    if (src == EventMessageSource::Vi || src == EventMessageSource::Ai) {
+        coalesce = (int8_t)static_cast<int>(src);
+        if (pending_tick[coalesce].exchange(true)) return;
+    }
+    external_messages.enqueue({mq, msg, jam, requeue_enabled[static_cast<int>(src)], coalesce});
 }
 
 void ultramodern::enqueue_external_message(PTR(OSMesgQueue) mq, OSMesg msg, bool jam, bool requeue_if_blocked) {
-    external_messages.enqueue({mq, msg, jam, requeue_if_blocked});
+    external_messages.enqueue({mq, msg, jam, requeue_if_blocked, -1});
 }
 
 bool do_send(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, bool jam, bool block);
@@ -41,8 +55,12 @@ void dequeue_external_messages(RDRAM_ARG1) {
     QueuedMessage to_send;
     std::vector<QueuedMessage> requeued_messages{};
     while (external_messages.try_dequeue(to_send)) {
-        if (!do_send(PASS_RDRAM to_send.mq, to_send.mesg, to_send.jam, false) && to_send.requeue_if_blocked) {
-            requeued_messages.push_back(to_send);
+        if (to_send.coalesce >= 0) pending_tick[to_send.coalesce].store(false);
+        if (!do_send(PASS_RDRAM to_send.mq, to_send.mesg, to_send.jam, false)) {
+#ifdef REMIX_TRACE_MQ
+            remix_trace("external message to %08X dropped/requeued (queue full), requeue=%d", (unsigned)to_send.mq, (int)to_send.requeue_if_blocked);
+#endif
+            if (to_send.requeue_if_blocked) requeued_messages.push_back(to_send);
         }
     }
     for (QueuedMessage& cur_mesg : requeued_messages) {
@@ -53,6 +71,7 @@ void dequeue_external_messages(RDRAM_ARG1) {
 void ultramodern::wait_for_external_message(RDRAM_ARG1) {
     QueuedMessage to_send;
     external_messages.wait_dequeue(to_send);
+    if (to_send.coalesce >= 0) pending_tick[to_send.coalesce].store(false);
     if (!do_send(PASS_RDRAM to_send.mq, to_send.mesg, to_send.jam, false) && to_send.requeue_if_blocked) {
         external_messages.enqueue(to_send);
     }
@@ -61,6 +80,7 @@ void ultramodern::wait_for_external_message(RDRAM_ARG1) {
 void ultramodern::wait_for_external_message_timed(RDRAM_ARG u32 millis) {
     QueuedMessage to_send;
     if (external_messages.wait_dequeue_timed(to_send, std::chrono::milliseconds{millis})) {
+        if (to_send.coalesce >= 0) pending_tick[to_send.coalesce].store(false);
         if (!do_send(PASS_RDRAM to_send.mq, to_send.mesg, to_send.jam, false) && to_send.requeue_if_blocked) {
             external_messages.enqueue(to_send);
         }
@@ -174,6 +194,9 @@ extern "C" s32 osSendMesg(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, s32 flags)
     dequeue_external_messages(PASS_RDRAM1);
 
     // Try to send the message.
+#ifdef REMIX_TRACE_MQ
+    { static int n = 0; if (n++ < 6000) remix_trace("send: thread %d to queue %08X (%d/%d)", (int)TO_PTR(OSThread, ultramodern::this_thread())->id, (unsigned)mq_, (int)mq->validCount, (int)mq->msgCount); }
+#endif
     bool sent = do_send(PASS_RDRAM mq_, msg, jam, flags == OS_MESG_BLOCK);
     
     // Check the queue to see if this thread should swap execution to another.
@@ -213,6 +236,12 @@ extern "C" s32 osRecvMesg(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, s32 
     dequeue_external_messages(PASS_RDRAM1);
 
     // Try to receive a message.
+#ifdef REMIX_TRACE_MQ
+    if (flags == OS_MESG_BLOCK && mq->validCount == 0) {
+        static int n = 0;
+        if (n++ < 6000) remix_trace("recv-block: thread %d on queue %08X", (int)TO_PTR(OSThread, ultramodern::this_thread())->id, (unsigned)mq_);
+    }
+#endif
     bool received = do_recv(PASS_RDRAM mq_, msg_, flags == OS_MESG_BLOCK);
     
     // Check the queue to see if this thread should swap execution to another.

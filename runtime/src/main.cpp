@@ -19,6 +19,7 @@ extern RspExitReason aspMain(uint8_t* rdram, uint32_t ucode_addr);
 
 // ---- callbacks
 static RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
+    { static int n = 0; if (n++ < 40) arm_log("rsp task type %u\n", (unsigned)task->t.type); }
     if (task->t.type == M_AUDTASK) return aspMain;
     return nullptr;     // display lists never come here: ultramodern gives them to the renderer
 }

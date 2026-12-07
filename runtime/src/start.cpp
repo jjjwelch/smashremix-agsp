@@ -173,7 +173,9 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
         arm_log("thread started at 0x%08X, which is not a function\n", (unsigned)addr);
         arm_exit_now();
     }
+    arm_log("thread start: entry 0x%08X sp 0x%08X arg 0x%08X\n", (unsigned)addr, (unsigned)sp, (unsigned)arg);
     func(rdram, &ctx);
+    arm_log("thread RETURNED: entry 0x%08X\n", (unsigned)addr);
 }
 
 struct StartArgs {
@@ -220,3 +222,12 @@ void recomp_run(const recomp::Configuration& cfg, void (*pump)(void*), void* pum
     graphics_shutdown_ready.signal();
     game_thread.join();
 }
+
+#if defined(REMIX_TRACE_MQ) || defined(REMIX_TRACE_SCHED)
+#include <cstdarg>
+void remix_trace(const char* fmt, ...) {
+    char b[300];
+    va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof(b), fmt, ap); va_end(ap);
+    arm_log("TRACE %llu %s\n", (unsigned long long)arm_now_ms(), b);
+}
+#endif

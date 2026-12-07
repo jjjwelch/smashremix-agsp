@@ -3,6 +3,7 @@
  * the sound in aica/aica_mixer_arm.c. */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <sys/prctl.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <linux/input.h>
@@ -200,6 +201,68 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
     _exit(128 + sig);
 }
 
+/* REMIX_SAMPLE=1: every 2 s ask each thread where it is (debug aid; read the pcs with addr2line on the unstripped exe) */
+#include <dirent.h>
+#include <sys/syscall.h>
+#include <pthread.h>
+static void sample_handler(int sig, siginfo_t *si, void *uc_)
+{
+    ucontext_t *uc = (ucontext_t *)uc_;
+    (void)sig; (void)si;
+    void *bt[24];
+    int n, i;
+    char line[400];
+    int len;
+
+    n = 0;
+    {
+        unsigned long fp = uc->uc_mcontext.arm_fp, sp = uc->uc_mcontext.arm_sp;
+
+        bt[n++] = (void *)uc->uc_mcontext.arm_lr;
+        while (n < 24 && fp > sp && fp - sp < 0x100000 && !(fp & 3))
+        {
+            unsigned long *f = (unsigned long *)fp;
+
+            bt[n++] = (void *)f[1];
+            if (f[0] <= fp)
+                break;
+            fp = f[0];
+        }
+    }
+    char nm[20] = "?";
+    prctl(PR_GET_NAME, (unsigned long)nm, 0, 0, 0);
+    len = snprintf(line, sizeof(line), "SAMPLE %s pc=%08lx bt:", nm, uc->uc_mcontext.arm_pc);
+    for (i = 0; i < n && len < (int)sizeof(line) - 12; i++)
+        len += snprintf(line + len, sizeof(line) - len, " %lx", (unsigned long)bt[i]);
+    arm_log("%s\n", line);
+}
+static void *sample_thread(void *a)
+{
+    struct sigaction sa;
+    (void)a;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sample_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGUSR2, &sa, NULL);
+    for (;;)
+    {
+        DIR *d;
+        struct dirent *e;
+
+        sleep(2);
+        arm_log("SAMPLE ----\n");
+        d = opendir("/proc/self/task");
+        while (d && (e = readdir(d)))
+        {
+            long tid = atol(e->d_name);
+            if (tid > 0 && tid != (long)syscall(SYS_gettid))
+                syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
+        }
+        if (d)
+            closedir(d);
+    }
+    return NULL;
+}
 static void crash_install(void)
 {
     static char altstack[65536];
@@ -213,6 +276,11 @@ static void crash_install(void)
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = crash_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    if (getenv("REMIX_SAMPLE"))
+    {
+        pthread_t t;
+        pthread_create(&t, NULL, sample_thread, NULL);
+    }
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);

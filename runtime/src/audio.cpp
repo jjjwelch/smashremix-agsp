@@ -101,11 +101,13 @@ void thread_main() {
             if (r < 0) p_recover(pcm, (int)r, 1);
         } else {
             // no card: drain at the real rate so the game keeps its pace
-            std::lock_guard<std::mutex> lock(mtx);
-            size_t take = (size_t)game_rate.load() / 100 * 2;
-            if (take > count) take = count;
-            head = (head + take) % ring.size();
-            count -= take;
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                size_t take = (size_t)game_rate.load() / 100 * 2;
+                if (take > count) take = count;
+                head = (head + take) % ring.size();
+                count -= take;
+            }
             usleep(10000);
         }
     }

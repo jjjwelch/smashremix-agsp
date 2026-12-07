@@ -29,7 +29,7 @@ for f in sorted(glob.glob(gen + "/funcs_*.c")): add(f, "c", "-O1")
 def build(j):
     src, o, kind, opt = j
     if os.path.exists(o) and os.path.getmtime(o) >= os.path.getmtime(src): return None
-    cmd = ZIG + ["cc" if kind == "c" else "c++"] + TARGET + [opt, "-w", "-fno-strict-aliasing", "-include", RT + "/include/remix_decls.h"] + INC
+    cmd = [] + ZIG + ["cc" if kind == "c" else "c++"] + TARGET + [opt, "-fno-omit-frame-pointer", "-w", "-fno-strict-aliasing", *(["-DREMIX_TRACE_MQ"] if os.environ.get("REMIX_TRACE_MQ") else []), *(["-DREMIX_TRACE_SCHED"] if os.environ.get("REMIX_TRACE_SCHED") else []), "-include", RT + "/include/remix_decls.h"] + INC
     if kind == "c++": cmd += ["-std=c++20", "-fexceptions"]
     else: cmd += ["-std=gnu11"]
     cmd += ["-c", src, "-o", o]
