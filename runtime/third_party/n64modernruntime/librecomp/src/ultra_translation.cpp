@@ -67,7 +67,14 @@ uint64_t now_ms() { return (uint64_t)std::chrono::duration_cast<std::chrono::mil
 bool mq_on() { static int v = arm_cfg_int("mqtrace", 0); return v != 0; }
 std::string thr_name() { char nm[20] = "?"; prctl(PR_GET_NAME, (unsigned long)nm, 0, 0, 0); return nm; }
 }
+static uint8_t* g_rd = nullptr;
 extern "C" void remix_mq_dump() {
+    if (g_rd) {
+        for (uint32_t a = 0x80044EC0u; a < 0x80045060u; a += 16) {
+            uint32_t* w = (uint32_t*)(g_rd + (a - 0x80000000u));
+            arm_log("MEM %08x: %08x %08x %08x %08x\n", a, w[0], w[1], w[2], w[3]);
+        }
+    }
     std::lock_guard<std::mutex> l(mq_mu);
     for (auto& kv : mq_stats) {
         std::string w;
@@ -80,6 +87,7 @@ extern "C" void remix_mq_dump() {
 
 extern "C" void osRecvMesg_recomp(uint8_t* rdram, recomp_context* ctx) {
     if (mq_on()) {
+        g_rd = rdram;
         uint32_t q = (uint32_t)ctx->r4; std::string n = thr_name();
         { std::lock_guard<std::mutex> l(mq_mu); { auto& st0 = mq_stats[q]; if (!st0.t_first_recv) { st0.t_first_recv = now_ms(); st0.n_first_recv = ++mq_seq; } } if (ctx->r6) mq_stats[q].waiting[n]++; }
         ctx->r2 = osRecvMesg(rdram, (int32_t)ctx->r4, (int32_t)ctx->r5, (s32)ctx->r6);
