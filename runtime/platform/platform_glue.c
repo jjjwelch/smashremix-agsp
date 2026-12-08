@@ -205,6 +205,8 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
 #include <dirent.h>
 #include <sys/syscall.h>
 #include <pthread.h>
+extern void remix_ring_dump(const char *name);
+static volatile int g_sample_round;
 static void sample_handler(int sig, siginfo_t *si, void *uc_)
 {
     ucontext_t *uc = (ucontext_t *)uc_;
@@ -235,6 +237,8 @@ static void sample_handler(int sig, siginfo_t *si, void *uc_)
     for (i = 0; i < n && len < (int)sizeof(line) - 12; i++)
         len += snprintf(line + len, sizeof(line) - len, " %lx", (unsigned long)bt[i]);
     arm_log("%s\n", line);
+    if (g_sample_round == 1)
+        remix_ring_dump(nm);
 }
 static void *sample_thread(void *a)
 {
@@ -250,6 +254,7 @@ static void *sample_thread(void *a)
         struct dirent *e;
 
         sleep(2);
+        g_sample_round = round;
         arm_log("SAMPLE ----\n");
         d = opendir("/proc/self/task");
         while (d && (e = readdir(d)))
