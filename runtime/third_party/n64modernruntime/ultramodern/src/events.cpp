@@ -13,6 +13,8 @@
 
 #include "ultramodern/ultra64.h"
 #include "ultramodern/ultramodern.hpp"
+#include <deque>
+#include <condition_variable>
 #include "ultramodern/extensions.h"
 
 #include "ultramodern/rsp.hpp"
@@ -40,6 +42,39 @@ struct DummyWorkloadAction {
 };
 
 using Action = std::variant<SpTaskAction, ScreenUpdateAction, UpdateConfigAction, DummyWorkloadAction>;
+
+// Strictly ordered (FIFO) action queue. moodycamel's concurrent queue only orders items per producer thread, and its
+// consumer keeps draining one producer for up to 256 items before it looks at another one. When the screen updates
+// (one per retrace, from the VI thread) back up behind a slow present, a graphics task from the game thread could
+// then wait for several seconds, which starves the game's scheduler. Consecutive screen updates are merged as well,
+// so a slow present can't build up a backlog.
+class ActionQueue {
+public:
+    void enqueue(Action&& a) {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            if (!q_.empty() && std::holds_alternative<ScreenUpdateAction>(a) && std::holds_alternative<ScreenUpdateAction>(q_.back())) {
+                q_.back() = std::move(a);
+            } else {
+                q_.push_back(std::move(a));
+            }
+        }
+        cv_.notify_one();
+    }
+    template <typename T> void enqueue(T&& v) { enqueue(Action(std::forward<T>(v))); }
+    template <typename Rep, typename Period>
+    bool wait_dequeue_timed(Action& out, std::chrono::duration<Rep, Period> timeout) {
+        std::unique_lock<std::mutex> l(mu_);
+        if (!cv_.wait_for(l, timeout, [this] { return !q_.empty(); })) return false;
+        out = std::move(q_.front());
+        q_.pop_front();
+        return true;
+    }
+private:
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::deque<Action> q_;
+};
 
 struct ViState {
     const OSViMode* mode = nullptr;
@@ -137,7 +172,7 @@ static struct {
     // The same message queue may be used for multiple events, so share a mutex for all of them
     std::mutex message_mutex;
     uint8_t* rdram;
-    moodycamel::BlockingConcurrentQueue<Action> action_queue{};
+    ActionQueue action_queue{};
     moodycamel::BlockingConcurrentQueue<OSTask*> sp_task_queue{};
     moodycamel::ConcurrentQueue<OSThread*> deleted_threads{};
 } events_context{};
