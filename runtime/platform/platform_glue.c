@@ -237,7 +237,7 @@ static void sample_handler(int sig, siginfo_t *si, void *uc_)
     for (i = 0; i < n && len < (int)sizeof(line) - 12; i++)
         len += snprintf(line + len, sizeof(line) - len, " %lx", (unsigned long)bt[i]);
     arm_log("%s\n", line);
-    if (g_sample_round == 1)
+    if (g_sample_round == 8)
         remix_ring_dump(nm);
 }
 static void *sample_thread(void *a)
