@@ -2,6 +2,10 @@
 #include <fstream>
 #include <ultramodern/ultramodern.hpp>
 #include "recomp.h"
+extern "C" int arm_cfg_int(const char*, int);
+extern "C" void arm_log(const char*, ...);
+static bool sp_trace() { static int v = arm_cfg_int("mqtrace", 0); return v != 0; }
+static int sp_seq = 0;
 
 extern "C" void osSpTaskLoad_recomp(uint8_t* rdram, recomp_context* ctx) {
     // Nothing to do here
@@ -12,6 +16,7 @@ bool dump_frame = false;
 extern "C" void osSpTaskStartGo_recomp(uint8_t* rdram, recomp_context* ctx) {
     //printf("[sp] osSpTaskStartGo(0x%08X)\n", (uint32_t)ctx->r4);
     OSTask* task = TO_PTR(OSTask, ctx->r4);
+    if (sp_trace() && sp_seq < 120) arm_log("SP #%d StartGo type=%u ptr=%08x flags=%08x\n", ++sp_seq, (unsigned)task->t.type, (unsigned)ctx->r4, (unsigned)task->t.flags);
     if (task->t.type == M_GFXTASK) {
         //printf("[sp] Gfx task: %08X\n", (uint32_t)ctx->r4);
     } else if (task->t.type == M_AUDTASK) {
@@ -37,6 +42,7 @@ extern "C" void osSpTaskStartGo_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" void osSpTaskYield_recomp(uint8_t* rdram, recomp_context* ctx) {
+    if (sp_trace() && sp_seq < 120) arm_log("SP #%d Yield requested\n", ++sp_seq);
     // Ignore yield requests (acts as if the task completed before it received the yield request)
 }
 
