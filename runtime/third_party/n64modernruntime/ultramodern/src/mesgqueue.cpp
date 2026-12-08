@@ -68,6 +68,7 @@ void dequeue_external_messages(RDRAM_ARG1) {
     }
 }
 
+extern "C" void arm_log(const char*, ...);
 void ultramodern::wait_for_external_message(RDRAM_ARG1) {
     QueuedMessage to_send;
     external_messages.wait_dequeue(to_send);

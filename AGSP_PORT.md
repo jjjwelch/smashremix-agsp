@@ -118,3 +118,6 @@ Recompiler problems found and fixed this way (all in tools/recomp):
 `Smash Remix.arm` expects `remix.z64` (the built Remix ROM, `sh tools/arm/build_rom.sh`) in its folder; `remix.ini` (renderscale=1|2, perf=1, novsync)
 and `buttons.txt` are optional. Env aids: REMIX_FAKEPAD=1|2 (scripted pad), REMIX_DUMP=n,n (display-list dumps for tools/gfxtest),
 REMIX_NULLGFX, REMIX_TRACE_OVL.
+
+### Recompiler label fix (player select / demo hang)
+N64Recomp emitted at most one branch label per instruction, and labels pointing *outside* the function (tail-call `j` targets, the mid-entry label) sorted first. Every real label was then emitted one or more instructions late, e.g. a loop back-edge skipped its pointer increment and spun forever (`Combo_improve_meter___begin_loop`). The patch now keeps only in-function labels and emits all labels due at an instruction. Also added `0x805215E8` (section 69) as a function start.

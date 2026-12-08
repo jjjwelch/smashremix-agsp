@@ -175,7 +175,7 @@ index 59e8f5f..7a7461d 100644
  
                  // Write the section's relocations.
 diff --git a/src/recompilation.cpp b/src/recompilation.cpp
-index e6761f4..db1f7e7 100644
+index e6761f4..209403a 100644
 --- a/src/recompilation.cpp
 +++ b/src/recompilation.cpp
 @@ -12,6 +12,9 @@
@@ -280,9 +280,32 @@ index e6761f4..db1f7e7 100644
          }
  
 +        if (g_entry_vram) {
-+            branch_labels.insert(g_entry_vram);
++            if (g_entry_vram >= func.vram && g_entry_vram < func.vram + (uint32_t)func.words.size() * 4) branch_labels.insert(g_entry_vram);
 +            fmt::print(output_file, "    goto L_{:08X};\n", g_entry_vram);
 +        }
          // First pass, disassemble each instruction and collect branch labels
          uint32_t vram = func.vram;
          for (uint32_t word : func.words) {
+@@ -797,7 +824,12 @@ bool recompile_function_impl(GeneratorType& generator, const N64Recomp::Context&
+ 
+             // If this is a branch or a direct jump, add it to the local label list
+             if (instr.isBranch() || instr.getUniqueId() == rabbitizer::InstrId::UniqueId::cpu_j) {
+-                branch_labels.insert((uint32_t)instr.getBranchVramGeneric());
++                uint32_t target = (uint32_t)instr.getBranchVramGeneric();
++                // Only labels inside this function are meaningful. Stale/out-of-range labels would be emitted at the
++                // first instruction and push every following label one instruction late.
++                if (target >= func.vram && target < func.vram + (uint32_t)func.words.size() * 4) {
++                    branch_labels.insert(target);
++                }
+             }
+ 
+             // Advance the vram address by the size of one instruction
+@@ -845,7 +877,7 @@ bool recompile_function_impl(GeneratorType& generator, const N64Recomp::Context&
+                 generator.emit_goto(fmt::format("skip_{}", num_likely_branches));
+             }
+             // If there are any other branch labels to insert and we're at the next one, insert it
+-            if (cur_label != branch_labels.end() && vram >= *cur_label) {
++            while (cur_label != branch_labels.end() && vram >= *cur_label) {
+                 generator.emit_label(fmt::format("L_{:08X}", *cur_label));
+                 ++cur_label;
+             }

@@ -19,6 +19,7 @@
 
 #include "ultramodern/rsp.hpp"
 #include "ultramodern/renderer_context.hpp"
+extern "C" volatile int g_trace_late;
 
 static ultramodern::events::callbacks_t events_callbacks{};
 
@@ -203,6 +204,7 @@ extern "C" void osSetEventMesg(RDRAM_ARG OSEvent event_id, PTR(OSMesgQueue) mq_,
     }
 }
 
+extern "C" void arm_log(const char*, ...);
 extern "C" void osViSetEvent(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, u32 retrace_count) {
     std::lock_guard lock{ events_context.message_mutex };
     ViState* next_state = events_context.vi.get_next_state();
@@ -275,13 +277,13 @@ void vi_thread_func() {
             
             std::lock_guard lock{ events_context.message_mutex };
             ViState* cur_state = events_context.vi.get_cur_state();
-            if (remaining_retraces == 0) {
+            if (remaining_retraces <= 0) {
                 if (cur_state->mq != NULLPTR) {
                     // Send a message to the VI queue, and do not set it to be requeued if the queue was full.
                     // The worst case scenario is that the game misses a VI message and has to wait a little longer for the next. 
                     ultramodern::enqueue_external_message_src(cur_state->mq, cur_state->msg, false, ultramodern::EventMessageSource::Vi);
                 }
-                remaining_retraces = cur_state->retrace_count;
+                remaining_retraces = cur_state->retrace_count > 0 ? (int)cur_state->retrace_count : 1;
             }
             if (events_context.ai.mq != NULLPTR) {
                 // Send a message to the VI queue, and do not set it to be requeued if the queue was full for the same reason as the VI message above.
@@ -300,14 +302,14 @@ extern "C" void arm_log(const char*, ...);
 static bool ev_trace() { static int v = arm_cfg_int("mqtrace", 0); return v != 0; }
 static std::atomic<int> ev_seq{0};
 void sp_complete() {
-    if (ev_trace() && ev_seq < 150) arm_log("EV #%d sp_complete\n", ++ev_seq);
+    if (ev_trace() && (ev_seq < 150 || g_trace_late)) arm_log("EV #%d sp_complete\n", ++ev_seq);
     uint8_t* rdram = events_context.rdram;
     std::lock_guard lock{ events_context.message_mutex };
     ultramodern::enqueue_external_message_src(events_context.sp.mq, events_context.sp.msg, false, ultramodern::EventMessageSource::Sp);
 }
 
 void dp_complete() {
-    if (ev_trace() && ev_seq < 150) arm_log("EV #%d dp_complete\n", ++ev_seq);
+    if (ev_trace() && (ev_seq < 150 || g_trace_late)) arm_log("EV #%d dp_complete\n", ++ev_seq);
     uint8_t* rdram = events_context.rdram;
     std::lock_guard lock{ events_context.message_mutex };
     ultramodern::enqueue_external_message_src(events_context.dp.mq, events_context.dp.msg, false, ultramodern::EventMessageSource::Dp);
@@ -329,7 +331,7 @@ void task_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_r
             return;
         }
 
-        if (ev_trace() && ev_seq < 150) arm_log("EV #%d rsp thread runs task type %u\n", ++ev_seq, (unsigned)task->t.type);
+        if (ev_trace() && (ev_seq < 150 || g_trace_late)) arm_log("EV #%d rsp thread runs task type %u\n", ++ev_seq, (unsigned)task->t.type);
         if (!ultramodern::rsp::run_task(PASS_RDRAM task)) {
             fprintf(stderr, "Failed to execute task type: %" PRIu32 "\n", task->t.type);
             ULTRAMODERN_QUICK_EXIT();
@@ -406,7 +408,7 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
         if (events_context.action_queue.wait_dequeue_timed(action, 1ms)) {
             // Determine the action type and act on it
             if (const auto* task_action = std::get_if<SpTaskAction>(&action)) {
-                if (ev_trace() && ev_seq < 150) arm_log("EV #%d gfx thread got SpTaskAction\n", ++ev_seq);
+                if (ev_trace() && (ev_seq < 150 || g_trace_late)) arm_log("EV #%d gfx thread got SpTaskAction\n", ++ev_seq);
                 // Tell the game that the RSP completed instantly. This will allow it to queue other task types, but it won't
                 // start another graphics task until the RDP is also complete. Games usually preserve the RSP inputs until the RDP
                 // is finished as well, so sending this early shouldn't be an issue in most cases.
