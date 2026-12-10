@@ -211,12 +211,15 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
         unsigned total = g_dma_n, k;
         n = snprintf(b, sizeof(b), "CRASH: last DMAs (rom ram size), newest first, total %u:\n", total);
         write(2, b, (size_t)n);
-        for (k = 0; k < 24 && k < total; k++)
+        arm_log("%s", b);
+        for (k = 0; k < 40 && k < total; k++)
         {
             unsigned idx = (total - 1 - k) & 63;
             n = snprintf(b, sizeof(b), "CRASH: dma %08x %08x %08x\n", g_dma_ring[idx][0], g_dma_ring[idx][1], g_dma_ring[idx][2]);
             write(2, b, (size_t)n);
+            arm_log("%s", b);
         }
+        arm_log_flush();
     }
     _exit(128 + sig);
 }
