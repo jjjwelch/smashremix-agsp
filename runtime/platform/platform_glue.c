@@ -193,20 +193,6 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
                  uc->uc_mcontext.arm_r4, uc->uc_mcontext.arm_r5, uc->uc_mcontext.arm_r6, uc->uc_mcontext.arm_r7,
                  uc->uc_mcontext.arm_r8, uc->uc_mcontext.arm_r9, uc->uc_mcontext.arm_r10);
     write(2, b, (size_t)n);
-    n = snprintf(b, sizeof(b), "CRASH: stack:");
-    write(2, b, (size_t)n);
-    for (p = sp; p < sp + 4096 && i < 48; p++)
-    {
-        unsigned long v = *p;
-
-        if (v >= ((unsigned long)&main > 0x1000000 ? (unsigned long)&main - 0x1000000 : 0x10000) && v < (unsigned long)&main + 0x1000000 && (v & 1) == 0 && v > 0x10000)
-        {
-            n = snprintf(b, sizeof(b), " %08lx", v);
-            write(2, b, (size_t)n);
-            i++;
-        }
-    }
-    write(2, "\n", 1);
     {
         unsigned total = g_dma_n, k;
         n = snprintf(b, sizeof(b), "CRASH: last DMAs (rom ram size), newest first, total %u:\n", total);
@@ -221,6 +207,21 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
         }
         arm_log_flush();
     }
+    n = snprintf(b, sizeof(b), "CRASH: stack:");
+    write(2, b, (size_t)n);
+    for (p = sp; p < sp + 4096 && i < 48; p++)
+    {
+        unsigned long v = *p;
+
+        if (v >= ((unsigned long)&main > 0x1000000 ? (unsigned long)&main - 0x1000000 : 0x10000) && v < (unsigned long)&main + 0x1000000 && (v & 1) == 0 && v > 0x10000)
+        {
+            n = snprintf(b, sizeof(b), " %08lx", v);
+            write(2, b, (size_t)n);
+            i++;
+        }
+    }
+    write(2, "\n", 1);
+
     _exit(128 + sig);
 }
 

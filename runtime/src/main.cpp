@@ -33,13 +33,14 @@ static std::unique_ptr<ultramodern::renderer::RendererContext> create_ctx(uint8_
 
 static void poll_input() { pad_poll(); arm_home_poll(); }
 // REMIX_FAKEPAD=1: pretend a pad is connected; =2 also taps START every few seconds and A in between (headless testing)
+extern std::atomic<int> g_pres_n;
 static int fakepads() { static int v = getenv("REMIX_NPADS") ? atoi(getenv("REMIX_NPADS")) : 1; return v; }
 static int fakepad() { static int v = getenv("REMIX_FAKEPAD") ? atoi(getenv("REMIX_FAKEPAD")) : 0; return v; }
 static bool get_input(int n, uint16_t* b, float* x, float* y) {
     if (n < pad_count()) return pad_get(n, b, x, y) != 0;
     if (n < fakepads() && fakepad()) {
         *x = getenv("REMIX_FAKEX") ? (float)atof(getenv("REMIX_FAKEX")) : 0; *y = getenv("REMIX_FAKEY") ? (float)atof(getenv("REMIX_FAKEY")) : 0; *b = getenv("REMIX_FAKEBTN") ? (uint16_t)strtol(getenv("REMIX_FAKEBTN"), nullptr, 16) : 0;
-        if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 == 0) *b = 0x1000; else if (t % 40 == 20) *b = 0x8000; }
+        if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 < 3) *b = 0x1000; else if (t % 40 >= 20 && t % 40 < 23) *b = 0x8000; }
         return true;
     }
     return false;

@@ -1,3 +1,4 @@
+#include <atomic>
 // renderer_null.cpp -- takes the display lists and draws nothing; for bring-up and headless runs.
 #include <cstdio>
 #include <cstdlib>
@@ -5,6 +6,7 @@
 extern "C" {
 #include "arm_glue.h"
 }
+extern std::atomic<int> g_pres_n;
 using namespace ultramodern::renderer;
 namespace {
 class NullRenderer : public RendererContext {
@@ -24,6 +26,7 @@ public:
     }
     void send_dummy_workload(uint32_t) override {}
     void update_screen() override {
+        g_pres_n++;
         if (++frames % 600 == 0) arm_log("null renderer: %u frames, %u display lists\n", frames, dls);
         arm_frame_presented();
     }
