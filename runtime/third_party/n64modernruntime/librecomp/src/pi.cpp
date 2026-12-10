@@ -270,12 +270,14 @@ void ultramodern::join_saving_thread() {
     }
 }
 
+extern "C" void remix_dma_note(unsigned, unsigned, unsigned);
 void do_dma(RDRAM_ARG PTR(OSMesgQueue) mq, gpr rdram_address, uint32_t physical_addr, uint32_t size, uint32_t direction) {
     // TODO asynchronous transfer
     // TODO implement unaligned DMA correctly
     if (direction == 0) {
         if (physical_addr >= recomp::rom_base) {
             // read cart rom
+            remix_dma_note(physical_addr - recomp::rom_base, (unsigned)rdram_address, size);
             recomp::do_rom_read(rdram, rdram_address, physical_addr, size);
             // code that arrives in RAM becomes callable through the run-time function lookup
             load_overlays(physical_addr - recomp::rom_base, (int32_t)rdram_address, size);

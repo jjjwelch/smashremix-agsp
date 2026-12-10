@@ -164,6 +164,15 @@ void arm_log(const char *fmt, ...)
     }
 }
 
+/* ---- last PI DMA reads (dumped on a crash) */
+static volatile unsigned g_dma_ring[64][3];
+static volatile unsigned g_dma_n;
+void remix_dma_note(unsigned rom, unsigned ram, unsigned size)
+{
+    unsigned i = g_dma_n++ & 63;
+    g_dma_ring[i][0] = rom; g_dma_ring[i][1] = ram; g_dma_ring[i][2] = size;
+}
+
 /* ---- crash report: where it died (addresses; the unstripped build resolves them) */
 static void crash_handler(int sig, siginfo_t *si, void *uc_)
 {
@@ -198,6 +207,17 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
         }
     }
     write(2, "\n", 1);
+    {
+        unsigned total = g_dma_n, k;
+        n = snprintf(b, sizeof(b), "CRASH: last DMAs (rom ram size), newest first, total %u:\n", total);
+        write(2, b, (size_t)n);
+        for (k = 0; k < 24 && k < total; k++)
+        {
+            unsigned idx = (total - 1 - k) & 63;
+            n = snprintf(b, sizeof(b), "CRASH: dma %08x %08x %08x\n", g_dma_ring[idx][0], g_dma_ring[idx][1], g_dma_ring[idx][2]);
+            write(2, b, (size_t)n);
+        }
+    }
     _exit(128 + sig);
 }
 
