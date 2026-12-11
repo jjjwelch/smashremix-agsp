@@ -96,3 +96,4 @@ PY
 # fall-through between split chunks
 python3 "$HERE/fallthrough.py" "$PWD"
 python3 "$HERE/tailchunks.py" "$PWD"
+python3 "$HERE/dbgguard.py" "$PWD"

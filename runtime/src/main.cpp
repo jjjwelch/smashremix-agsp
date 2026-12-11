@@ -40,7 +40,7 @@ static bool get_input(int n, uint16_t* b, float* x, float* y) {
     if (n < pad_count()) return pad_get(n, b, x, y) != 0;
     if (n < fakepads() && fakepad()) {
         *x = getenv("REMIX_FAKEX") ? (float)atof(getenv("REMIX_FAKEX")) : 0; *y = getenv("REMIX_FAKEY") ? (float)atof(getenv("REMIX_FAKEY")) : 0; *b = getenv("REMIX_FAKEBTN") ? (uint16_t)strtol(getenv("REMIX_FAKEBTN"), nullptr, 16) : 0;
-        if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 < 3) *b = 0x1000; else if (t % 40 >= 20 && t % 40 < 23) *b = 0x8000; }
+        if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 == 0) *b = 0x1000; else if (t % 40 == 20) *b = 0x8000; }
         return true;
     }
     return false;
