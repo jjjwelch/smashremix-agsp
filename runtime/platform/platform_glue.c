@@ -173,6 +173,15 @@ void remix_dma_note(unsigned rom, unsigned ram, unsigned size)
     g_dma_ring[i][0] = rom; g_dma_ring[i][1] = ram; g_dma_ring[i][2] = size;
 }
 
+/* ---- last heap allocations (syTaskmanMalloc), dumped on a crash */
+static volatile unsigned g_alloc_ring[128][4];
+static volatile unsigned g_alloc_n;
+void remix_alloc_note(unsigned size, unsigned align, unsigned ret, unsigned ra)
+{
+    unsigned i = g_alloc_n++ & 127;
+    g_alloc_ring[i][0] = size; g_alloc_ring[i][1] = align; g_alloc_ring[i][2] = ret; g_alloc_ring[i][3] = ra;
+}
+
 /* ---- crash report: where it died (addresses; the unstripped build resolves them) */
 static void crash_handler(int sig, siginfo_t *si, void *uc_)
 {
@@ -198,12 +207,19 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
         n = snprintf(b, sizeof(b), "CRASH: last DMAs (rom ram size), newest first, total %u:\n", total);
         write(2, b, (size_t)n);
         arm_log("%s", b);
-        for (k = 0; k < 40 && k < total; k++)
+        for (k = 0; k < 12 && k < total; k++)
         {
             unsigned idx = (total - 1 - k) & 63;
             n = snprintf(b, sizeof(b), "CRASH: dma %08x %08x %08x\n", g_dma_ring[idx][0], g_dma_ring[idx][1], g_dma_ring[idx][2]);
             write(2, b, (size_t)n);
             arm_log("%s", b);
+        }
+        total = g_alloc_n;
+        arm_log("CRASH: last allocs (size align ret ra), newest first, total %u:\n", total);
+        for (k = 0; k < 64 && k < total; k++)
+        {
+            unsigned idx = (total - 1 - k) & 127;
+            arm_log("CRASH: alloc %08x %08x %08x %08x\n", g_alloc_ring[idx][0], g_alloc_ring[idx][1], g_alloc_ring[idx][2], g_alloc_ring[idx][3]);
         }
         arm_log_flush();
     }

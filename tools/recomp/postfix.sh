@@ -97,3 +97,4 @@ PY
 python3 "$HERE/fallthrough.py" "$PWD"
 python3 "$HERE/tailchunks.py" "$PWD"
 python3 "$HERE/dbgguard.py" "$PWD"
+python3 "$HERE/dbgalloc.py" "$PWD"
