@@ -94,6 +94,8 @@ void thread_main() {
     double phase = 1.0;
     int16_t prev[2] = {0, 0}, next[2] = {0, 0};
     bool have_next = false;
+    unsigned silent_ticks = 0;
+    int silent_tries = 0;
     while (running.load()) {
         if (pcm) {
             pull_frames(buf, 480, phase, prev, next, have_next);
@@ -109,6 +111,11 @@ void thread_main() {
                 count -= take;
             }
             usleep(10000);
+            // the sound card can be busy for a while after boot or a previous run; keep trying for a minute
+            if (++silent_ticks % 200 == 0 && silent_tries < 30) {
+                silent_tries++;
+                if (pcm_open()) arm_log("audio: sound device came up after %d retries\n", silent_tries);
+            }
         }
     }
 }

@@ -77,6 +77,17 @@ static void Rescan(void)
         s->id = SDL_JoystickInstanceID(s->js);
         sSrcN++;
     }
+    /* player 1 is the first external pad (if any), the console's own pads follow: the OS lists them in a boot-dependent order */
+    {
+        Src tmp[MAXSRC];
+        int k, m = 0;
+
+        for (k = 0; k < sSrcN; k++)
+            if (sSrc[k].kind != K_CONSOLE) tmp[m++] = sSrc[k];
+        for (k = 0; k < sSrcN; k++)
+            if (sSrc[k].kind == K_CONSOLE) tmp[m++] = sSrc[k];
+        memcpy(sSrc, tmp, sizeof(Src) * sSrcN);
+    }
     if (sSeen != n)
     {
         arm_log("pad: %d joystick(s) seen\n", n);
