@@ -55,7 +55,7 @@ struct Tile {
     bool size_set;
 };
 
-struct Load { uint32_t src; uint32_t stride; bool valid; bool block; };
+struct Load { uint32_t src; uint32_t stride; bool valid; bool block; uint32_t dxt; };
 
 struct Light { float r, g, b; float dx, dy, dz; };
 
@@ -401,8 +401,10 @@ private:
         for (int y = 0; y < h; y++) {
             uint32_t row = ld.src + (uint32_t)y * stride;
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
-            uint32_t sw = (ld.block && (y & 1)) ? (t.siz == SIZ_32 ? 8u : 4u) : 0u;      // RGBA32: two texels per half word
+            // which TMEM lines swap is decided by the load's dxt (lines advance every 2048/dxt quad words), not by the row number: a block load with dxt 0 never swaps
+            uint32_t swamt = t.siz == SIZ_32 ? 8u : 4u, sw = 0;
             for (int x = 0; x < w; x++) {
+                if (ld.block) { uint32_t q = (uint32_t)(((uint64_t)y * stride + ((uint64_t)x * bpp_bits >> 3)) >> 3); sw = (((q * ld.dxt) >> 11) & 1) ? swamt : 0u; }
                 uint32_t r = 0, g = 0, b = 0, a = 255;
                 switch (t.siz) {
                 case SIZ_4: {
@@ -843,7 +845,7 @@ private:
                 int bits = 4 << timg.siz;
                 uint32_t texel0 = (uint32_t)ult * timg.width + uls;
                 Load& l = loads[t.tmem & 511];
-                l.src = phys(timg.addr) + (texel0 * bits) / 8; l.stride = 0; l.valid = true; l.block = true;
+                l.src = phys(timg.addr) + (texel0 * bits) / 8; l.stride = 0; l.valid = true; l.block = true; l.dxt = w1 & 0xFFF;
                 break; }
             case G_LOADTILE: {
                 touch();
