@@ -6,7 +6,7 @@ R=$(cd "$(dirname "$0")/../.." && pwd); W=/tmp/recomp_remix
 export PATH=/home/claude/n64recomp/build:$PATH
 for a in "$@"; do echo "$a" >> $W/extra.txt; done
 "$R/tools/recomp/iterate.sh" $W $W/symbols.vanilla.toml $R/ssb64asm.z64 /tmp/remix.sym 2>&1 | tail -1
-"$R/tools/recomp/postfix.sh" $W/RecompiledFuncs >/dev/null 2>&1
+"$R/tools/recomp/postfix.sh" $W/RecompiledFuncs > /tmp/postfix.log 2>&1
 touch $R/runtime/src/sections.cpp
 python3 $R/tools/arm/build_remix.py $W/RecompiledFuncs /tmp/rb 2>&1 | tail -1
 cd /tmp/rb/run && rm -f remix.log
