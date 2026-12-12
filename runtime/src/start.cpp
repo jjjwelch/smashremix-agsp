@@ -178,7 +178,9 @@ static void init_game(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
 
 extern "C" { __thread int remix_hook_tail = 0; }
 
+extern "C" void arm_thread_altstack(void);
 void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t arg) {
+    arm_thread_altstack();
     recomp_context ctx{};
     ctx.r29 = sp;
     ctx.r4 = arg;

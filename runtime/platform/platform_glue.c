@@ -308,6 +308,17 @@ static void *sample_thread(void *a)
     }
     return NULL;
 }
+/* sigaltstack is per thread: without one a stack overflow in a game thread kills the process with no report */
+void arm_thread_altstack(void)
+{
+    stack_t ss;
+
+    ss.ss_sp = malloc(65536);
+    ss.ss_size = 65536;
+    ss.ss_flags = 0;
+    if (ss.ss_sp)
+        sigaltstack(&ss, NULL);
+}
 static void crash_install(void)
 {
     static char altstack[65536];
