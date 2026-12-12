@@ -1,3 +1,6 @@
+extern "C" int backtrace(void**, int);
+extern "C" int main(int, char**);
+static void* const arm_main_marker = (void*)&main;
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -380,6 +383,7 @@ extern "C" recomp_func_t * get_function(int32_t addr) {
     auto func_find = func_map.find(addr);
     if (func_find == func_map.end()) {
         fprintf(stderr, "Failed to find function at 0x%08X\n", addr);
+        { void* bt[24]; int n = backtrace(bt, 24); for (int i = 0; i < n; i++) fprintf(stderr, "  bt %d %p\n", i, bt[i]); fprintf(stderr, "  main %p\n", (void*)arm_main_marker); }
         for (auto& ls : loaded_sections) fprintf(stderr, "  loaded: section %zu at 0x%08X (rom %08X size %X)\n", ls.section_table_index, (uint32_t)ls.loaded_ram_addr,
             sections_info.code_sections[ls.section_table_index].rom_addr, sections_info.code_sections[ls.section_table_index].size);
         assert(false);
