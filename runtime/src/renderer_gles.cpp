@@ -398,11 +398,19 @@ private:
             int base = t.siz == SIZ_4 ? t.palette * 16 : 0, n = t.siz == SIZ_4 ? 16 : 256;
             for (int i = 0; i < n; i++) { hash = fnv(hash, (uint8_t)tlut[base + i]); hash = fnv(hash, (uint8_t)(tlut[base + i] >> 8)); }
         }
-        for (int y = 0; y < h; y++) {
+        // a tile larger than its mask wraps (or mirrors) inside the mask: only mask-sized texels exist in TMEM
+        auto wrapc = [](int v, uint8_t mask, uint8_t cm, int n) -> int {
+            if (!mask) return v;
+            int m = 1 << mask; if (m >= n) return v;
+            int r = v & (m - 1); return ((cm & 1) && ((v / m) & 1)) ? m - 1 - r : r;
+        };
+        for (int yo = 0; yo < h; yo++) {
+            int y = wrapc(yo, t.maskt, t.cmt, h);
             uint32_t row = ld.src + (uint32_t)y * stride;
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
-            for (int x = 0; x < w; x++) {
+            for (int xo = 0; xo < w; xo++) {
+                int x = wrapc(xo, t.masks, t.cms, w);
                 // RDP: the fetch swaps odd tile rows; LoadBlock swaps the words of odd *load* lines, where the load line advances by dxt/2048 per word.
                 // They cancel when dxt matches the tile line, so only data loaded with dxt 0 (pre-swapped in ROM) shows the swap.
                 uint32_t odd = ld.block ? (y & 1) : 0;
@@ -441,7 +449,7 @@ private:
                     hash = fnv(hash, (uint8_t)(r ^ g)); hash = fnv(hash, (uint8_t)(b ^ a));
                     break; }
                 }
-                out[(size_t)y * w + x] = r | (g << 8) | (b << 16) | (a << 24);
+                out[(size_t)yo * w + xo] = r | (g << 8) | (b << 16) | (a << 24);
             }
         }
         key = hash;
@@ -481,7 +489,7 @@ private:
             data = up.data();
         }
         if (g_dbg_texdump) {
-            static int nd = 0; char fn[64]; snprintf(fn, sizeof fn, "tex_%03d_%dx%d_f%ds%d.ppm", nd++, tw, th, t.fmt, t.siz);
+            static int nd = 0; char fn[64]; snprintf(fn, sizeof fn, "tex_%03d_%dx%d_f%ds%d_L%d_d%u_s%X_m%d%d.ppm", nd++, tw, th, t.fmt, t.siz, (int)t.line, loads[t.tmem & 511].dxt, loads[t.tmem & 511].src, (int)t.masks, (int)t.maskt);
             if (FILE* f = fopen(fn, "wb")) { fprintf(f, "P6\n%d %d\n255\n", tw, th); for (int i = 0; i < tw * th; i++) { uint32_t c = data[i]; fputc(c & 255, f); fputc((c >> 8) & 255, f); fputc((c >> 16) & 255, f); } fclose(f); }
         }
         GLuint id; glGenTextures(1, &id);
