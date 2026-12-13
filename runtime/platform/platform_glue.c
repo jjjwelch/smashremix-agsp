@@ -301,12 +301,14 @@ static void *sample_thread(void *a)
     sa.sa_sigaction = sample_handler;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGUSR2, &sa, NULL);
-    for (int round = 0; round < 12; round++)
+    if (getenv("REMIX_SAMPLE_DELAY"))
+        sleep(atoi(getenv("REMIX_SAMPLE_DELAY")));
+    for (int round = 0; round < (getenv("REMIX_SAMPLE_DELAY") ? 1000 : 12); round++)
     {
         DIR *d;
         struct dirent *e;
 
-        sleep(2);
+        sleep(getenv("REMIX_SAMPLE_DELAY") ? 10 : 2);
         g_sample_round = round;
         arm_log("SAMPLE ----\n");
         d = opendir("/proc/self/task");
@@ -320,6 +322,29 @@ static void *sample_thread(void *a)
             closedir(d);
     }
     return NULL;
+}
+/* called by the heartbeat when no display lists arrive any more: log where every thread is, once per call */
+void arm_sample_now(void)
+{
+    struct sigaction sa;
+    DIR *d;
+    struct dirent *e;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sample_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGUSR2, &sa, NULL);
+    g_sample_round = 0;
+    arm_log("SAMPLE ---- (stall)\n");
+    d = opendir("/proc/self/task");
+    while (d && (e = readdir(d)))
+    {
+        long tid = atol(e->d_name);
+        if (tid > 0 && tid != (long)syscall(SYS_gettid))
+            syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
+    }
+    if (d)
+        closedir(d);
 }
 /* sigaltstack is per thread: without one a stack overflow in a game thread kills the process with no report */
 void arm_thread_altstack(void)

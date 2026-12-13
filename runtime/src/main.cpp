@@ -73,12 +73,13 @@ static void gfx_init_callback() {}
 
 extern std::atomic<int> g_dl_n, g_pres_n;
 extern "C" void remix_mq_dump();
+extern "C" void arm_sample_now(void);
 extern "C" volatile int g_trace_late;
 extern "C" volatile int g_trace_late = 0;
 static void* heartbeat(void*) {
-    int beat = 0;
+    int beat = 0, last_dl = -1, last_pres = -1, stall = 0, samples = 0;
     // every 2 s: whether display lists and presents are still arriving (a stall shows up as the numbers standing still)
-    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented\n", g_dl_n.load(), g_pres_n.load()); ++beat; if (beat == 3 && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if ((beat == 10 || beat == 16) && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); }
+    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented\n", g_dl_n.load(), g_pres_n.load()); ++beat; { int dl = g_dl_n.load(), pr = g_pres_n.load(); if (dl > 0 && dl == last_dl && pr != last_pres) stall++; else stall = 0; last_dl = dl; last_pres = pr; if (stall >= 3 && samples < 4) { samples++; arm_log("STALL: no display lists for %d s\n", stall * 2); arm_sample_now(); } } if (beat == 3 && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if ((beat == 10 || beat == 16) && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if (getenv("REMIX_MQ_BEAT") && (beat == atoi(getenv("REMIX_MQ_BEAT")) || beat == atoi(getenv("REMIX_MQ_BEAT")) + 5)) remix_mq_dump(); }
     return nullptr;
 }
 static void pump(void*) { pad_poll(); arm_home_poll(); arm_perf_tick(); }
