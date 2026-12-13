@@ -1,4 +1,6 @@
 // main.cpp -- Smash Remix on the console: SDL, pads, audio, then hand over to the recompiled game.
+#include <array>
+#include <vector>
 #include <atomic>
 #include <pthread.h>
 #include <unistd.h>
@@ -36,8 +38,18 @@ static void poll_input() { pad_poll(); arm_home_poll(); }
 extern std::atomic<int> g_pres_n;
 static int fakepads() { static int v = getenv("REMIX_NPADS") ? atoi(getenv("REMIX_NPADS")) : 1; return v; }
 static int fakepad() { static int v = getenv("REMIX_FAKEPAD") ? atoi(getenv("REMIX_FAKEPAD")) : 0; return v; }
+// REMIX_SCRIPT=file: lines "frame buttons(hex) x y" (frame = presented frames); the last line whose frame has passed applies (headless menu driving)
+static bool script_input(uint16_t* b, float* x, float* y) {
+    static std::vector<std::array<float,4>> sc; static bool loaded = false;
+    if (!loaded) { loaded = true; const char* f = getenv("REMIX_SCRIPT"); if (f) { FILE* fp = fopen(f, "r"); if (fp) { char l[128]; while (fgets(l, sizeof l, fp)) { unsigned fr, bt; float fx = 0, fy = 0; if (sscanf(l, "%u %x %f %f", &fr, &bt, &fx, &fy) >= 2) sc.push_back({(float)fr, (float)bt, fx, fy}); } fclose(fp); } } }
+    if (sc.empty()) return false;
+    int cur = g_pres_n.load(); const std::array<float,4>* a = nullptr;
+    for (auto& e : sc) if (e[0] <= cur) a = &e;
+    *b = a ? (uint16_t)a[0][1] : 0; *x = a ? a[0][2] : 0; *y = a ? a[0][3] : 0; return true;
+}
 static bool get_input(int n, uint16_t* b, float* x, float* y) {
     if (n < pad_count()) return pad_get(n, b, x, y) != 0;
+    if (n == 0 && getenv("REMIX_SCRIPT") && script_input(b, x, y)) return true;
     if (n < fakepads() && fakepad()) {
         *x = getenv("REMIX_FAKEX") ? (float)atof(getenv("REMIX_FAKEX")) : 0; *y = getenv("REMIX_FAKEY") ? (float)atof(getenv("REMIX_FAKEY")) : 0; *b = getenv("REMIX_FAKEBTN") ? (uint16_t)strtol(getenv("REMIX_FAKEBTN"), nullptr, 16) : 0;
         if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 == 0) *b = 0x1000; else if (t % 40 == 20) *b = 0x8000; }

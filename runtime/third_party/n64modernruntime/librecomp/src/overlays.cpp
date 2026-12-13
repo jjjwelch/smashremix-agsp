@@ -1,6 +1,7 @@
 extern "C" int backtrace(void**, int);
 extern "C" int main(int, char**);
 static void* const arm_main_marker = (void*)&main;
+extern "C" void arm_log(const char*, ...);
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -158,7 +159,7 @@ void recomp::overlays::add_loaded_function(int32_t ram, recomp_func_t* func) {
 }
 
 void load_overlay(size_t section_table_index, int32_t ram) {
-    if (getenv("REMIX_TRACE_OVL")) fprintf(stderr, "OVL load section %zu at 0x%08X\n", section_table_index, (uint32_t)ram);
+    arm_log("ovl: load section %zu at 0x%08X\n", section_table_index, (uint32_t)ram);
     const SectionTableEntry& section = sections_info.code_sections[section_table_index];
 
     // overlays share RAM: code left by whatever was loaded here before must not stay callable
@@ -381,6 +382,8 @@ recomp_func_t* recomp::overlays::get_func_by_section_rom_function_vram(uint32_t 
 
 extern "C" recomp_func_t * get_function(int32_t addr) {
     auto func_find = func_map.find(addr);
+    { static int lo = -1, hi = -1; if (lo == -1) { const char* e = getenv("REMIX_TRACE_LOOKUP"); lo = hi = 0; if (e) sscanf(e, "%x,%x", (unsigned*)&lo, (unsigned*)&hi); }
+      if (lo && (uint32_t)addr >= (uint32_t)lo && (uint32_t)addr <= (uint32_t)hi) arm_log("lookup %08x -> %s main+0x%x\n", (uint32_t)addr, func_find == func_map.end() ? "MISSING" : "found", func_find == func_map.end() ? 0u : (unsigned)((char*)func_find->second - (char*)arm_main_marker)); }
     if (func_find == func_map.end()) {
         fprintf(stderr, "Failed to find function at 0x%08X\n", addr);
         { void* bt[24]; int n = backtrace(bt, 24); for (int i = 0; i < n; i++) fprintf(stderr, "  bt %d %p\n", i, bt[i]); fprintf(stderr, "  main %p\n", (void*)arm_main_marker); }

@@ -197,6 +197,19 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
                  uc->uc_mcontext.arm_pc, uc->uc_mcontext.arm_lr, uc->uc_mcontext.arm_sp, uc->uc_mcontext.arm_fp,
                  uc->uc_mcontext.arm_cpsr, (void *)&main);
     write(2, b, (size_t)n);
+    {   /* real call chain from the frame pointers (offsets from main, symbolize with llvm-addr2line on the unstripped binary) */
+        unsigned long *f = (unsigned long *)uc->uc_mcontext.arm_fp; int k;
+        n = snprintf(b, sizeof(b), "CRASH: chain: %08lx %08lx", (unsigned long)uc->uc_mcontext.arm_pc - (unsigned long)&main, (unsigned long)uc->uc_mcontext.arm_lr - (unsigned long)&main);
+        write(2, b, (size_t)n);
+        for (k = 0; k < 40 && f && ((unsigned long)f & 3) == 0 && (unsigned long)f > (unsigned long)sp && (unsigned long)f < (unsigned long)sp + 0x200000; k++)
+        {
+            n = snprintf(b, sizeof(b), " %08lx", f[1] - (unsigned long)&main);
+            write(2, b, (size_t)n);
+            if (f[0] <= (unsigned long)f) break;
+            f = (unsigned long *)f[0];
+        }
+        write(2, "\n", 1);
+    }
     n = snprintf(b, sizeof(b), "CRASH: r0=%08lx r1=%08lx r2=%08lx r3=%08lx r4=%08lx r5=%08lx r6=%08lx r7=%08lx r8=%08lx r9=%08lx r10=%08lx\n",
                  uc->uc_mcontext.arm_r0, uc->uc_mcontext.arm_r1, uc->uc_mcontext.arm_r2, uc->uc_mcontext.arm_r3,
                  uc->uc_mcontext.arm_r4, uc->uc_mcontext.arm_r5, uc->uc_mcontext.arm_r6, uc->uc_mcontext.arm_r7,
@@ -694,3 +707,4 @@ int main(int argc, char **argv)
     arm_perf_start();
     return remix_main(argc, argv);
 }
+int g_c1cs; uint64_t g_hi, g_lo;  /* see tools/recomp/fixlocals.py */
