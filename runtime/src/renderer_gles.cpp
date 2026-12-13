@@ -402,8 +402,16 @@ private:
             uint32_t row = ld.src + (uint32_t)y * stride;
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
-            uint32_t sw = (ld.block && (y & 1)) ? (t.siz == SIZ_32 ? 8u : 4u) : 0u;      // RGBA32: two texels per half word
             for (int x = 0; x < w; x++) {
+                // RDP: the fetch swaps odd tile rows; LoadBlock swaps the words of odd *load* lines, where the load line advances by dxt/2048 per word.
+                // They cancel when dxt matches the tile line, so only data loaded with dxt 0 (pre-swapped in ROM) shows the swap.
+                uint32_t odd = ld.block ? (y & 1) : 0;
+                if (ld.block && ld.dxt && t.siz != SIZ_32) {
+                    uint32_t xb = t.siz == SIZ_4 ? (uint32_t)(x >> 1) : t.siz == SIZ_8 ? (uint32_t)x : (uint32_t)(x * 2);
+                    uint32_t wi = (uint32_t)y * (uint32_t)t.line + (xb >> 3);
+                    odd ^= ((wi * ld.dxt) >> 11) & 1;
+                }
+                uint32_t sw = odd ? (t.siz == SIZ_32 ? 8u : 4u) : 0u;      // RGBA32: two texels per half word
                 uint32_t r = 0, g = 0, b = 0, a = 255;
                 switch (t.siz) {
                 case SIZ_4: {
