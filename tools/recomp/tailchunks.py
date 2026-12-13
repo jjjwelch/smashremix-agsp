@@ -44,7 +44,7 @@ def main(gen):
             for k in range(a, b - 2):
                 c = CALL.match(lines[k])
                 # `jal`-style call: followed by `goto after_N;`
-                if c and c.group(2) in T and lines[k + 1].strip().startswith('goto after_'):
+                if c and c.group(2) in T and 'additional_characters___loop' not in c.group(2) and lines[k + 1].strip().startswith('goto after_'):
                     ind = c.group(1)
                     lines[k] = '%s{ uint32_t sp_ = (uint32_t)ctx->r29;' % ind + '\n' + lines[k]
                     lines[k + 1] = '%s  if (!remix_hook_tail && (uint32_t)ctx->r29 != sp_) return; /* callee popped our frame: jal used as a jump */ }\n' % ind + lines[k + 1]

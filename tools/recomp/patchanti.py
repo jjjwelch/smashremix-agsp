@@ -8,7 +8,7 @@ for f in glob.glob(os.path.join(d, 'funcs_*.c')):
     s = open(f).read()
     if 'osInvalICache_recomp' not in s: continue
     out = []; last = 0
-    for m in re.finditer(r'osInvalICache_recomp\(rdram, ctx\);\n\s*goto after_\d+;\n(?:[^\n]*\n){0,3}?\s*after_\d+:\n\s*// 0x[0-9A-F]{8}: jalr\s+\$s0\n(?:[^\n]*\n){0,2}?\s*ctx->r4 = [^\n]*\n\s*LOOKUP_FUNC\(ctx->r16\)\(rdram, ctx\);', s):
+    for m in re.finditer(r'osInvalICache_recomp\(rdram, ctx\);\n\s*goto after_\d+;\n(?:[^\n]*\n){0,3}?\s*after_\d+:\n\s*// 0x[0-9A-F]{8}: jalr\s+\$s0\n(?:[^\n]*\n){0,4}?\s*LOOKUP_FUNC\(ctx->r16\)\(rdram, ctx\);', s):
         seg = m.group(0)
         seg2 = seg.replace('LOOKUP_FUNC(ctx->r16)(rdram, ctx);', 'ctx->r2 = 1; /* anti-piracy blob skipped */')
         out.append(s[last:m.start()]); out.append(seg2); last = m.end(); n += 1

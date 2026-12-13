@@ -2,6 +2,7 @@ extern "C" int backtrace(void**, int);
 extern "C" int main(int, char**);
 static void* const arm_main_marker = (void*)&main;
 extern "C" void arm_log(const char*, ...);
+extern "C" void arm_log_flush(void);
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -385,9 +386,9 @@ extern "C" recomp_func_t * get_function(int32_t addr) {
     { static int lo = -1, hi = -1; if (lo == -1) { const char* e = getenv("REMIX_TRACE_LOOKUP"); lo = hi = 0; if (e) sscanf(e, "%x,%x", (unsigned*)&lo, (unsigned*)&hi); }
       if (lo && (uint32_t)addr >= (uint32_t)lo && (uint32_t)addr <= (uint32_t)hi) arm_log("lookup %08x -> %s main+0x%x\n", (uint32_t)addr, func_find == func_map.end() ? "MISSING" : "found", func_find == func_map.end() ? 0u : (unsigned)((char*)func_find->second - (char*)arm_main_marker)); }
     if (func_find == func_map.end()) {
-        fprintf(stderr, "Failed to find function at 0x%08X\n", addr);
-        { void* bt[24]; int n = backtrace(bt, 24); for (int i = 0; i < n; i++) fprintf(stderr, "  bt %d %p\n", i, bt[i]); fprintf(stderr, "  main %p\n", (void*)arm_main_marker); }
-        for (auto& ls : loaded_sections) fprintf(stderr, "  loaded: section %zu at 0x%08X (rom %08X size %X)\n", ls.section_table_index, (uint32_t)ls.loaded_ram_addr,
+        arm_log("Failed to find function at 0x%08X\n", addr);
+        { void** f = (void**)__builtin_frame_address(0); for (int i = 0; i < 24 && f && ((uintptr_t)f & 3) == 0 && f[0] > (void*)f && (uintptr_t)f[0] - (uintptr_t)f < 0x100000; i++) { arm_log("  bt %d %p\n", i, f[1]); f = (void**)f[0]; } arm_log("  main %p\n", (void*)arm_main_marker); arm_log_flush(); }
+        for (auto& ls : loaded_sections) arm_log("  loaded: section %zu at 0x%08X (rom %08X size %X)\n", ls.section_table_index, (uint32_t)ls.loaded_ram_addr,
             sections_info.code_sections[ls.section_table_index].rom_addr, sections_info.code_sections[ls.section_table_index].size);
         assert(false);
         std::exit(EXIT_FAILURE);
