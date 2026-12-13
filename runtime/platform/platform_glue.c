@@ -733,3 +733,15 @@ int main(int argc, char **argv)
     return remix_main(argc, argv);
 }
 int g_c1cs; uint64_t g_hi, g_lo;  /* see tools/recomp/fixlocals.py */
+
+/* an indirect call came back with a different stack pointer (see CALL_IND) */
+void arm_sp_mismatch(unsigned target, unsigned sp_before, unsigned sp_after)
+{
+    static int n;
+
+    if (n < 40)
+    {
+        n++;
+        arm_log("SPFIX: indirect call to %08x returned with sp %08x (was %08x)\n", target, sp_after, sp_before);
+    }
+}

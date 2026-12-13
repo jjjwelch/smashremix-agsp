@@ -453,6 +453,19 @@ recomp_func_t* get_function(int32_t vram);
 #define LOOKUP_FUNC(val) \
     get_function((int32_t)(val))
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+void arm_sp_mismatch(unsigned target, unsigned sp_before, unsigned sp_after);
+#ifdef __cplusplus
+}
+#endif
+/* jalr: a callee must return with the stack pointer it was called with; if one does not (broken tail-jump chunk), log it and repair $sp */
+#define CALL_IND(target) \
+    do { gpr sp_ind_ = ctx->r29; int32_t t_ind_ = (int32_t)(target); \
+         get_function(t_ind_)(rdram, ctx); \
+         if (ctx->r29 != sp_ind_) { arm_sp_mismatch((unsigned)t_ind_, (unsigned)sp_ind_, (unsigned)ctx->r29); ctx->r29 = sp_ind_; } } while (0)
+
 extern int32_t* section_addresses;
 
 #define LO16(x) \
