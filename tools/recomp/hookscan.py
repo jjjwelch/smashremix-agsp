@@ -19,7 +19,17 @@ def consts(b):
         cs.add(v)
     return {c for c in cs if 0x80131B00<=c<0x80400000}
 glob_funcs={f for k,(n,fl) in sec.items() if info.get(k,(0,))[0]>=0x80400000 for f,o in fl}
-hooks={n:consts(fbody[n]) for n in glob_funcs if n in fbody}
+# a hook often continues in local pieces (hook -> hook___label -> back into the overlay): follow tail calls between global functions
+direct={n:consts(fbody[n]) for n in glob_funcs if n in fbody}
+tails={n:{t for t in re.findall(r'(\w+)\(rdram, ctx\);\s*\n\s*return;',fbody[n]) if t in glob_funcs} for n in direct}
+def closure(n):
+    seen={n}; st=[n]; r=set()
+    while st:
+        x=st.pop(); r|=direct.get(x,set())
+        for t in tails.get(x,()):
+            if t not in seen: seen.add(t); st.append(t)
+    return r
+hooks={n:closure(n) for n in direct}
 hooks={n:v for n,v in hooks.items() if v}
 print(len(hooks),len(glob_funcs))
 miss=collections.defaultdict(set)

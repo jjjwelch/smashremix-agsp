@@ -21,7 +21,7 @@ extern "C" {
 #include "arm_window.h"
 
 std::atomic<int> g_dl_n{0}, g_pres_n{0};
-static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
+static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_cmds = getenv("GFX_CMDS") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
 }
 
 using namespace ultramodern::renderer;
@@ -316,8 +316,12 @@ private:
         }
         // alpha test
         if (copy) s += "  if (ca < 0.5) discard;\n";
-        else if (acmp == 1) s += "  if (ca < uBlend.a) discard;\n";
-        else if (cvg_x_alpha) s += "  if (ca < 0.45) discard;\n";
+        else {
+            if (acmp == 1) s += "  if (ca < uBlend.a) discard;\n";
+            // coverage times alpha: works on its own as well as with a threshold (cut-out models set threshold 0 and rely on this).
+            // Blended surfaces keep their soft edges, only pixels without any coverage go.
+            if (cvg_x_alpha) s += force_bl ? "  if (ca < 0.06) discard;\n" : "  if (ca < 0.45) discard;\n";
+        }
         // blender: cycle bits in omL high half (bits 16..31)
         int bsh = two ? 0 : 0;
         (void)bsh;
@@ -518,7 +522,8 @@ private:
 
     void flush() {
         if (batch.empty()) return;
-        draw_batch();
+        // drawing into the depth buffer's memory (particles first put an opaque mask there, then blend the same quad on screen): never visible
+        if (!(zimg && phys(cimg) == phys(zimg))) draw_batch();
         batch.clear();
     }
 
@@ -729,6 +734,7 @@ private:
         for (int guard = 0; guard < 400000; guard++, p += 8) {
             uint32_t w0 = rd32(p), w1 = rd32(p + 4);
             uint8_t op = w0 >> 24;
+            if (g_dbg_cmds) arm_log("cmd %06X: %08X %08X\n", p, w0, w1);
             switch (op) {
             case G_NOOP: case G_SPNOOP: case G_CULLDL: case G_RDPLOADSYNC: case G_RDPPIPESYNC: case G_RDPTILESYNC:
             case G_RDPFULLSYNC: case G_LOAD_UCODE: case G_SETKEYGB: case G_SETKEYR: case G_SETCONVERT: case G_SETPRIMDEPTH:
