@@ -158,6 +158,7 @@ private:
     bool state_dirty = true;
     std::unordered_map<ShaderKey, Prog, ShaderKeyHash> progs;
     std::unordered_map<uint64_t, TexEntry> texcache;
+    std::unordered_map<uint64_t, TexEntry> rawcache;     // raw_key -> texture; w and h are the tile's own size here
     Prog flat_prog{};
     GLuint vsh = 0;
     uint64_t tex_hash[2] = {0, 0};
@@ -467,7 +468,50 @@ private:
 
     static int pot_ceil(int v) { int p = 1; while (p < v) p <<= 1; return p; }
 
+    // everything decode_tile and get_texture depend on: tile set-up, filter, palette and the source bytes (word-wise, two 32-bit lanes)
+    bool raw_key(int ti, uint64_t& key) const {
+        const Tile& t = tiles[ti & 7];
+        const Load& ld = loads[t.tmem & 511];
+        if (!ld.valid) return false;
+        int w = ((t.lrs - t.uls) >> 2) + 1, h = ((t.lrt - t.ult) >> 2) + 1;
+        if (!t.size_set || w <= 0 || h <= 0 || w > 1024 || h > 1024) { w = (t.line * 8 * 2) >> t.siz; if (w <= 0) w = 1; if (w > 256) w = 256; h = 32; }
+        uint32_t rowbytes = (uint32_t)((w * (4 << t.siz) + 7) / 8);
+        uint32_t stride = ld.block ? (uint32_t)t.line * (t.siz == SIZ_32 ? 16 : 8) : ld.stride;
+        if (!stride) stride = rowbytes;
+        int hmax = 4096 / (int)stride; if (hmax < 1) hmax = 1;
+        if (h > hmax && ld.block) h = hmax;
+        if (h > 512) h = 512;
+        uint32_t a = 0x9E3779B9u, b = 0x7F4A7C15u;
+        auto mix = [&](uint32_t v) { a = (a ^ v) * 0x01000193u; a ^= a >> 15; b = (b + v) * 0x85EBCA6Bu; b = (b << 13) | (b >> 19); };
+        mix((uint32_t)w | ((uint32_t)h << 16));
+        mix(t.fmt | (t.siz << 3) | (t.cms << 5) | (t.cmt << 7) | (t.masks << 9) | (t.maskt << 13) | (t.palette << 17) | ((uint32_t)ld.block << 21) | ((((omH >> 12) & 3) != 0) << 22) | ((uint32_t)t.size_set << 23));
+        mix(stride); mix(ld.block ? ld.dxt | ((uint32_t)t.line << 16) : 0);
+        if (t.fmt == FMT_CI) {
+            mix((omH >> 14) & 3);
+            int base = t.siz == SIZ_4 ? t.palette * 16 : 0, n = t.siz == SIZ_4 ? 16 : 256;
+            for (int i = 0; i < n; i += 2) mix(tlut[base + i] | ((uint32_t)tlut[base + i + 1] << 16));
+        }
+        int rows = h, cols = w;      // beyond the mask the same texels repeat
+        if (t.maskt && (1 << t.maskt) < rows) rows = 1 << t.maskt;
+        if (t.masks && (1 << t.masks) < cols) cols = 1 << t.masks;
+        rowbytes = (uint32_t)((cols * (4 << t.siz) + 7) / 8);
+        mix(ld.src & 7);
+        for (int y = 0; y < rows; y++) {
+            uint32_t p = ld.src + (uint32_t)y * stride, e = (p + rowbytes + 7) & ~7u;       // whole 8-byte words: rows may be stored swapped
+            if (t.siz == SIZ_32) e = (p + rowbytes + 15) & ~15u;
+            p &= ~7u;
+            if (e > 0x1000000u) break;
+            for (; p < e; p += 4) mix(*(const uint32_t*)(rdram + p));
+        }
+        key = ((uint64_t)a << 32) | b;
+        return true;
+    }
+
     GLuint get_texture(int ti, int& w, int& h) {
+        // most draws reuse a texture that is already uploaded: find it by the raw bytes and the tile set-up, without decoding
+        uint64_t rk;
+        if (!raw_key(ti, rk)) return 0;
+        { auto r = rawcache.find(rk); if (r != rawcache.end()) { w = r->second.w; h = r->second.h; return r->second.id; } }
         std::vector<uint32_t> px;
         uint64_t key;
         if (!decode_tile(ti, px, w, h, key)) return 0;
@@ -482,8 +526,8 @@ private:
         uint64_t k = key ^ ((uint64_t)tw * 0x9E3779B1ull) ^ ((uint64_t)th << 20) ^ ((uint64_t)(t.cms & 3) << 40) ^ ((uint64_t)(t.cmt & 3) << 42) ^
                      ((uint64_t)bilerp << 44) ^ ((uint64_t)rep_s << 45) ^ ((uint64_t)rep_t << 46);
         auto it = texcache.find(k);
-        if (it != texcache.end()) { return it->second.id; }
-        if (texcache.size() > 1500) { for (auto& e : texcache) glDeleteTextures(1, &e.second.id); texcache.clear(); cur_tex[0] = cur_tex[1] = 0; }
+        if (it != texcache.end()) { if (rawcache.size() > 6000) rawcache.clear(); rawcache[rk] = TexEntry{ it->second.id, w, h }; return it->second.id; }
+        if (texcache.size() > 1500) { rawcache.clear(); for (auto& e : texcache) glDeleteTextures(1, &e.second.id); texcache.clear(); cur_tex[0] = cur_tex[1] = 0; }
         std::vector<uint32_t> up;
         const uint32_t* data = px.data();
         if (tw != w || th != h) {
@@ -507,6 +551,7 @@ private:
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap(rep_s, t.cms));
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap(rep_t, t.cmt));
         texcache[k] = TexEntry{ id, tw, th };
+        rawcache[rk] = TexEntry{ id, w, h };
         return id;
     }
 
@@ -545,8 +590,8 @@ private:
             key.mode = cyc | ((omL & 3) << 2) | (1u << 4);
             key.blend = omL;
             p = get_prog(key);
-            t0 = get_texture(tex_tile_cur, w0, h0);
-            t1 = get_texture((tex_tile_cur + 1) & 7, w1, h1);
+            if (p->loc[U_TEX0] >= 0) t0 = get_texture(tex_tile_cur, w0, h0);          // samplers the shader never reads are optimised out
+            if (p->loc[U_TEX1] >= 0) t1 = get_texture((tex_tile_cur + 1) & 7, w1, h1);
             if (!t0) { t0 = white_tex(); w0 = h0 = 1; }
             if (!t1) { t1 = white_tex(); w1 = h1 = 1; }
         }
