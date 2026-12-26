@@ -25,11 +25,11 @@ for f in glob.glob(RT + "/src/*.cpp"): add(f, "c++")
 add(RT + "/rsp/aspMain.cpp", "c++", "-O2"); add(RT + "/rsp/audio_native.cpp", "c++", "-O3")
 for f in glob.glob(RT + "/platform/*.c"):
     add(f, "c")
-for f in sorted(glob.glob(gen + "/funcs_*.c")): add(f, "c", "-O1")
+for f in sorted(glob.glob(gen + "/funcs_*.c")): add(f, "c", os.environ.get("REMIX_GENOPT", "-O2"))
 def build(j):
     src, o, kind, opt = j
     if os.path.exists(o) and os.path.getmtime(o) >= os.path.getmtime(src): return None
-    cmd = [] + ZIG + ["cc" if kind == "c" else "c++"] + TARGET + [opt, "-fno-omit-frame-pointer", "-w", "-fno-strict-aliasing", *(["-finstrument-functions"] if (os.environ.get("REMIX_INSTR") and "funcs_" in src) else []), *(["-DREMIX_TRACE_MQ"] if os.environ.get("REMIX_TRACE_MQ") else []), *(["-DREMIX_TRACE_SCHED"] if os.environ.get("REMIX_TRACE_SCHED") else []), "-include", RT + "/include/remix_decls.h"] + INC
+    cmd = [] + ZIG + ["cc" if kind == "c" else "c++"] + TARGET + [opt, "-fno-omit-frame-pointer", "-w", *(["-DNDEBUG"] if "funcs_" in src else []), "-fno-strict-aliasing", *(["-finstrument-functions"] if (os.environ.get("REMIX_INSTR") and "funcs_" in src) else []), *(["-DREMIX_TRACE_MQ"] if os.environ.get("REMIX_TRACE_MQ") else []), *(["-DREMIX_TRACE_SCHED"] if os.environ.get("REMIX_TRACE_SCHED") else []), "-include", RT + "/include/remix_decls.h"] + INC
     if kind == "c++": cmd += ["-std=c++20", "-fexceptions"]
     else: cmd += ["-std=gnu11"]
     cmd += ["-c", src, "-o", o]

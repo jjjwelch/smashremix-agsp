@@ -9,7 +9,7 @@ for m in re.finditer(r'\{ \.rom_addr = (0x[0-9A-F]+), \.ram_addr = (0x[0-9A-F]+)
 fbody={}
 for f in glob.glob('funcs_*.c'):
     s=open(f).read()
-    for m in re.finditer(r'RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{(.*?)\n;\}',s,re.S): fbody[m.group(1)]=m.group(2)
+    for m in re.finditer(r'RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{(.*?)\n;\}',s,re.S): fbody[m.group(1)]=m.group(2)
 def consts(b):
     cs=set(int(c,16) for c in re.findall(r'LOOKUP_FUNC\(0x([0-9A-F]{8})\)',b))
     for m in re.finditer(r'ctx->r(\d+) = S32\(0X([0-9A-F]+) << 16\);(?:\n\s*//[^\n]*)*\n\s*ctx->r\1 = (?:ctx->r\1 \| 0X([0-9A-F]+)|ADD32\(ctx->r\1, (-?)0X([0-9A-F]+)\));',b):

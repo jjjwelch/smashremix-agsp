@@ -61,15 +61,15 @@ bool pcm_open() {
 
 void pull_frames(int16_t* out, size_t frames, double& phase, int16_t prev[2], int16_t next[2], bool& have_next) {
     const double step = (double)game_rate.load() / kDevRate;
+    std::lock_guard<std::mutex> lock(mtx);
     for (size_t i = 0; i < frames; i++) {
         // `prev` and `next` bracket the source position; advance until phase < 1
         while (phase >= 1.0) {
             phase -= 1.0;
             prev[0] = next[0]; prev[1] = next[1];
-            std::lock_guard<std::mutex> lock(mtx);
             if (count >= 2) {
-                next[0] = ring[head]; next[1] = ring[(head + 1) % ring.size()];
-                head = (head + 2) % ring.size();
+                next[0] = ring[head]; next[1] = ring[head + 1];       // head is always even
+                if ((head += 2) >= ring.size()) head = 0;
                 count -= 2;
                 have_next = true;
             } else {
@@ -136,9 +136,9 @@ void audio_queue_samples(int16_t* samples, size_t n) {
     std::lock_guard<std::mutex> lock(mtx);
     for (size_t i = 0; i + 1 < n; i += 2) {
         if (count + 2 > ring.size()) break;     // overrun: drop the rest, the game will catch up
-        size_t w = (head + count) % ring.size();
+        size_t w = head + count; if (w >= ring.size()) w -= ring.size();
         ring[w] = samples[i + 1];                // swap back to L, R
-        ring[(w + 1) % ring.size()] = samples[i];
+        ring[w + 1] = samples[i];
         count += 2;
     }
 }

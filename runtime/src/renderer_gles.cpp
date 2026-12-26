@@ -78,6 +78,7 @@ struct ShaderKey {
 struct ShaderKeyHash { size_t operator()(const ShaderKey& k) const { return (size_t)(k.cw0 * 2654435761u ^ k.cw1 * 40503u ^ k.mode * 97u ^ k.blend * 31u); } };
 
 struct TexEntry { GLuint id; int w, h; uint32_t used; };
+inline uint8_t repeat_period(uint8_t cm, uint8_t mask) { return (cm & 2) || !mask ? 0 : (cm & 1) ? 2 : 1; }
 
 // everything a draw needs besides its vertices; compared as a whole, so colours the shader does not read are left zero
 struct DrawState {
@@ -85,6 +86,7 @@ struct DrawState {
     float u[7][4];              // prim, env, fog, blend, texA, texB, primlod (x)
     int16_t sc[4], vp[4];
     uint8_t ztest, zwrite, decal, blend;
+    uint8_t period[4];          // s/t of texture 0, s/t of texture 1: after how many texture widths the picture repeats (0: it does not)
 };
 struct Cmd { uint32_t state, first, count; uint8_t kind; uint8_t target; int16_t sc[4]; };      // kind: 0 draw, 1 clear depth
 
@@ -172,7 +174,7 @@ private:
     // one picture per N64 frame buffer, as the game double/triple-buffers them; all share the depth buffer like on the console
     struct Target { uint32_t addr = 0; GLuint fbo = 0, tex = 0; uint32_t used = 0, version = 0; };
     Target targets[4]; int tgt = 0;             // tgt: the one being drawn to
-    GLuint rb_depth = 0;
+    GLuint rb_depth = 0; float decal_units = -2.0f;
     uint32_t shown_addr = 0, shown_version = 0, version = 0; int shown_state = -1;
     GLuint present_prog = 0;
     GLint present_loc_tex = 0;
@@ -254,6 +256,7 @@ private:
         rw = (int)(320 * scale); rh = (int)(240 * scale);
         const char* ext = (const char*)glGetString(GL_EXTENSIONS); if (!ext) ext = "";
         const bool d24 = strstr(ext, "GL_OES_depth24") != nullptr;
+        decal_units = d24 ? -64.0f : -2.0f;
         glGenRenderbuffers(1, &rb_depth);
         glBindRenderbuffer(GL_RENDERBUFFER, rb_depth);
         glRenderbufferStorage(GL_RENDERBUFFER, d24 ? 0x81A6 /* GL_DEPTH_COMPONENT24_OES */ : GL_DEPTH_COMPONENT16, rw, rh);
@@ -278,7 +281,7 @@ private:
         static const char* vs =
             "attribute vec4 aPos; attribute vec4 aColor; attribute vec2 aTex;\n"
             "uniform vec4 uTexA; uniform vec4 uTexB;\n"
-            "varying lowp vec4 vColor; varying mediump vec2 vUV0; varying mediump vec2 vUV1;\n"
+            "varying lowp vec4 vColor; varying highp vec2 vUV0; varying highp vec2 vUV1;\n"
             "void main() { gl_Position = aPos; vColor = aColor; vUV0 = (aTex - uTexA.xy) * uTexA.zw; vUV1 = (aTex - uTexB.xy) * uTexB.zw; }\n";
         vsh = compile(GL_VERTEX_SHADER, vs);
 
@@ -677,6 +680,7 @@ private:
                 (k ? d.t1 : d.t0) = t;
                 float ks = tile_scale(T.shifts), kt = tile_scale(T.shiftt);
                 float* u = d.u[4 + k]; u[0] = T.uls * 0.25f / ks; u[1] = T.ult * 0.25f / kt; u[2] = ks / (float)w; u[3] = kt / (float)h;
+                d.period[k * 2] = repeat_period(T.cms, T.masks); d.period[k * 2 + 1] = repeat_period(T.cmt, T.maskt);
             }
             d.blend = (uint8_t)0;
             blend_pack(p->loc[20], d.blend);
@@ -725,7 +729,7 @@ private:
         glEnable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         const DrawState* o = nullptr; Prog* prog = nullptr; GLuint tb[2] = { 0, 0 }; int active = -1;
         int zt = -1, zw = -1, dc = -1, bl = -1; int16_t sc[4] = { -1, -1, -1, -1 }, vp[4] = { -1, -1, -1, -1 };
-        glDepthFunc(GL_LEQUAL); glPolygonOffset(-1.0f, -1.0f);
+        glDepthFunc(GL_LEQUAL); glPolygonOffset(-2.0f, decal_units);      // surfaces laid on others: the RDP tolerates about a pixel's depth slope
         static const int lim = getenv("GFX_STOP") ? atoi(getenv("GFX_STOP")) : 1 << 30;
         static const GLenum fac[] = { GL_ONE, GL_ZERO, GL_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO };
         static const int uloc[7] = { U_PRIM, U_ENV, U_FOG, U_BLEND, U_TEXA, U_TEXB, U_PRIMLOD };
@@ -745,7 +749,10 @@ private:
                 if (!prog->has[7]) { prog->has[7] = true; if (prog->loc[U_TEX0] >= 0) glUniform1i(prog->loc[U_TEX0], 0); if (prog->loc[U_TEX1] >= 0) glUniform1i(prog->loc[U_TEX1], 1); }
             }
             if (prog == &flat_prog) setu(*prog, 0, U_FILL, d.u[0]);
-            for (int k = prog == &flat_prog ? 4 : 0; k < 7; k++) setu(*prog, k, uloc[k], d.u[k]);
+            for (int k = prog == &flat_prog ? 4 : 0; k < 7; k++) {
+                if ((k == 4 || k == 5) && prog->loc[uloc[k]] >= 0 && (d.period[(k - 4) * 2] | d.period[(k - 4) * 2 + 1])) { float u[4]; center_uv(c, d.u[k], &d.period[(k - 4) * 2], u); setu(*prog, k, uloc[k], u); }
+                else setu(*prog, k, uloc[k], d.u[k]);
+            }
             for (int k = 0; k < 2; k++) { GLuint t = k ? d.t1 : d.t0; if (t && tb[k] != t) { if (active != k) { glActiveTexture(GL_TEXTURE0 + k); active = k; } glBindTexture(GL_TEXTURE_2D, t); tb[k] = t; } }
             if (memcmp(sc, d.sc, sizeof sc)) { memcpy(sc, d.sc, sizeof sc); glScissor(sc[0], sc[1], sc[2], sc[3]); }
             if (memcmp(vp, d.vp, sizeof vp)) { memcpy(vp, d.vp, sizeof vp); glViewport(vp[0], vp[1], vp[2], vp[3]); }
@@ -761,6 +768,22 @@ private:
         glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
         verts.clear(); idx.clear(); states.clear(); cmds.clear(); st_dirty = true;
         for (auto& v : vtx) v.gi = -1;
+    }
+    // Fragment shaders on the Mali-400 only have 16-bit floats: a floor texture that has repeated 30 times by the edge of the stage would be
+    // sampled a whole texel or more off, differently in every frame. Move the texture origin by whole repeats so coordinates stay small.
+    void center_uv(const Cmd& c, const float* u, const uint8_t* per, float* o) const {
+        float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
+        for (uint32_t i = c.first, e = c.first + c.count; i < e; i++) {
+            const GlVertex& v = verts[idx[i]];
+            if (v.s < lo[0]) lo[0] = v.s; if (v.s > hi[0]) hi[0] = v.s; if (v.t < lo[1]) lo[1] = v.t; if (v.t > hi[1]) hi[1] = v.t;
+        }
+        for (int k = 0; k < 2; k++) {
+            o[k] = u[k]; o[k + 2] = u[k + 2];
+            if (!per[k] || u[k + 2] == 0) continue;
+            const float mid = ((lo[k] + hi[k]) * 0.5f - u[k]) * u[k + 2], n = floorf(mid / per[k] + 0.5f) * per[k];
+            o[k] += n / u[k + 2];
+            if (g_dbg) arm_log("uv range %d: %.1f..%.1f -> %.1f..%.1f\n", k, (lo[k] - u[k]) * u[k + 2], (hi[k] - u[k]) * u[k + 2], (lo[k] - o[k]) * u[k + 2], (hi[k] - o[k]) * u[k + 2]);
+        }
     }
     static void setu(Prog& p, int k, int loc, const float* v) {
         GLint l = p.loc[loc]; if (l < 0) return;

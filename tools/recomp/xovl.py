@@ -25,7 +25,7 @@ for a in names:
     for b in names:
         if a != b and sec_range[a][0] < sec_range[b][0] + sec_range[b][1] and sec_range[b][0] < sec_range[a][0] + sec_range[a][1] and 0x80131000 <= sec_range[a][0] < 0x80390000: ovl_secs.add(a)
 sec_by_idx = {int(re.match(r'section_(\d+)_', n).group(1)): n for n in names}
-blk = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{\n', re.M)
+blk = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{\n', re.M)
 files = sorted(glob.glob(os.path.join(d, 'funcs_*.c')))
 texts = {f: open(f).read() for f in files}
 addr_of = {}

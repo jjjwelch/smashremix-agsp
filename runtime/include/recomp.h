@@ -84,10 +84,12 @@ static inline void DDIVU(uint64_t a, uint64_t b, uint64_t* quot, uint64_t* rem) 
     *rem = a % b;
 }
 
-typedef uint64_t gpr;
+// The N64 runs this game in 32-bit mode: registers only ever hold sign-extended 32-bit values, so the upper halves are not kept (on the
+// 32-bit ARM they would double every register access). Nothing in the game or in Remix executes a 64-bit integer instruction.
+typedef uint32_t gpr;
 
 #define SIGNED(val) \
-    ((int64_t)(val))
+    ((int32_t)(val))
 
 #define ADD32(a, b) \
     ((gpr)(int32_t)((a) + (b)))
@@ -96,23 +98,23 @@ typedef uint64_t gpr;
     ((gpr)(int32_t)((a) - (b)))
 
 #define MEM_W(offset, reg) \
-    (*(int32_t*)(rdram + ((((reg) + (offset))) - 0xFFFFFFFF80000000)))
+    (*(int32_t*)(rdram + ((((reg) + (offset))) - 0x80000000u)))
 
 #define MEM_H(offset, reg) \
-    (*(int16_t*)(rdram + ((((reg) + (offset)) ^ 2) - 0xFFFFFFFF80000000)))
+    (*(int16_t*)(rdram + ((((reg) + (offset)) ^ 2) - 0x80000000u)))
 
 #define MEM_B(offset, reg) \
-    (*(int8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0xFFFFFFFF80000000)))
+    (*(int8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0x80000000u)))
 
 #define MEM_HU(offset, reg) \
-    (*(uint16_t*)(rdram + ((((reg) + (offset)) ^ 2) - 0xFFFFFFFF80000000)))
+    (*(uint16_t*)(rdram + ((((reg) + (offset)) ^ 2) - 0x80000000u)))
 
 #define MEM_BU(offset, reg) \
-    (*(uint8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0xFFFFFFFF80000000)))
+    (*(uint8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0x80000000u)))
 
 #define SD(val, offset, reg) { \
-    *(uint32_t*)(rdram + ((((reg) + (offset) + 4)) - 0xFFFFFFFF80000000)) = (uint32_t)((gpr)(val) >> 0); \
-    *(uint32_t*)(rdram + ((((reg) + (offset) + 0)) - 0xFFFFFFFF80000000)) = (uint32_t)((gpr)(val) >> 32); \
+    *(uint32_t*)(rdram + ((((reg) + (offset) + 4)) - 0x80000000u)) = (uint32_t)((uint64_t)(val) >> 0); \
+    *(uint32_t*)(rdram + ((((reg) + (offset) + 0)) - 0x80000000u)) = (uint32_t)((uint64_t)(val) >> 32); \
 }
 
 static inline uint64_t load_doubleword(uint8_t* rdram, gpr reg, gpr offset) {
@@ -320,6 +322,12 @@ static inline void set_cop1_cs(uint32_t val) {
 #define U64(val) \
     ((uint64_t)(val))
 
+// div / divu: 32-bit hardware division (results of dividing by zero as on the N64)
+static inline int32_t DIVS_LO(int32_t a, int32_t b) { return b == 0 ? (a < 0 ? 1 : -1) : b == -1 ? (int32_t)(0u - (uint32_t)a) : a / b; }
+static inline int32_t DIVS_HI(int32_t a, int32_t b) { return b == 0 ? a : b == -1 ? 0 : a % b; }
+static inline uint32_t DIVU_LO(uint32_t a, uint32_t b) { return b == 0 ? 0xFFFFFFFFu : a / b; }
+static inline uint32_t DIVU_HI(uint32_t a, uint32_t b) { return b == 0 ? a : a % b; }
+
 #define MUL_S(val1, val2) \
     ((val1) * (val2))
 
@@ -450,8 +458,19 @@ typedef void (recomp_func_ext_t)(uint8_t* rdram, recomp_context* ctx, uintptr_t 
 
 recomp_func_t* get_function(int32_t vram);
 
+// function address -> function: a small direct-mapped table in front of the full lookup (cleared when overlays are loaded or unloaded)
+#ifdef __cplusplus
+extern "C"
+#else
+extern
+#endif
+struct fn_cache_entry { int32_t addr; recomp_func_t* func; } fn_cache[2048];
+static inline recomp_func_t* lookup_func_fast(int32_t a) {
+    const struct fn_cache_entry* e = &fn_cache[((uint32_t)a >> 2) & 2047];
+    return e->addr == a ? e->func : get_function(a);
+}
 #define LOOKUP_FUNC(val) \
-    get_function((int32_t)(val))
+    lookup_func_fast((int32_t)(val))
 
 #ifdef __cplusplus
 extern "C" {
@@ -463,7 +482,7 @@ void arm_sp_mismatch(unsigned target, unsigned sp_before, unsigned sp_after);
 /* jalr: a callee must return with the stack pointer it was called with; if one does not (broken tail-jump chunk), log it and repair $sp */
 #define CALL_IND(target) \
     do { gpr sp_ind_ = ctx->r29; int32_t t_ind_ = (int32_t)(target); \
-         get_function(t_ind_)(rdram, ctx); \
+         lookup_func_fast(t_ind_)(rdram, ctx); \
          if (ctx->r29 != sp_ind_) { arm_sp_mismatch((unsigned)t_ind_, (unsigned)sp_ind_, (unsigned)ctx->r29); ctx->r29 = sp_ind_; } } while (0)
 
 extern int32_t* section_addresses;

@@ -19,6 +19,13 @@ public:
     void enable_instant_present() override {}
     void send_dl(const OSTask* t) override {
         dls++;
+        // REMIX_VILOG=1: what is drawn to and what the video interface shows, as the real renderer's present logic sees it
+        if (getenv("REMIX_VILOG")) {
+            uint32_t seg[16] = {0}, ti = 0, tw = 0; std::vector<Ref> R; walk((uint32_t)t->t.data_ptr, seg, R, 0, ti, tw);
+            int k = -1; for (int i = 0; i < 4; i++) if (fb[i] == seg[15]) k = i;
+            if (k < 0) { k = nfb++ & 3; fb[k] = seg[15]; arm_log("VI: list %u draws to a new frame buffer %06x\n", dls, seg[15]); }
+            drawn[k] = dls;
+        }
         static int rms = getenv("REMIX_RACE") ? atoi(getenv("REMIX_RACE")) : 0; if (rms) race(t, rms);
         // REMIX_DUMP=n[,n..]: write RDRAM and the display list address at those display lists (for the off-line renderer test)
         const char* d = getenv("REMIX_DUMP");
@@ -30,7 +37,7 @@ public:
     }
     // REMIX_RACE=ms: hash everything the display list refers to, wait that long (as a slow GPU would take), hash again and log what the game
     // overwrote before it was told the list is finished.
-    struct Ref { uint32_t a, n; int kind; uint32_t h; };
+    struct Ref { uint32_t a, n; int kind; uint32_t h; uint32_t v[4]; };
     uint32_t hsh(uint32_t a, uint32_t n) const { uint32_t h = 1; a &= 0xFFFFFC; for (uint32_t i = 0; i < n && a + i < 0xFFFFFC; i += 4) h = (h ^ *(const uint32_t*)(rdram + a + i)) * 16777619u; return h; }
     void walk(uint32_t a, uint32_t* seg, std::vector<Ref>& R, int depth, uint32_t& timg, uint32_t& tw) {
         auto ph = [&](uint32_t x) { return (seg[(x >> 24) & 15] + (x & 0xFFFFFF)) & 0xFFFFFF; };
@@ -55,18 +62,27 @@ public:
     void race(const OSTask* t, int ms) {
         static const char* nm[] = {"commands", "vertices", "matrix", "light/view", "texture", "palette"};
         uint32_t seg[16] = {0}, ti = 0, tw = 0; std::vector<Ref> R; walk((uint32_t)t->t.data_ptr, seg, R, 0, ti, tw);
-        for (auto& r : R) r.h = hsh(r.a, r.n);
+        for (auto& r : R) { r.h = hsh(r.a, r.n); if (r.kind == 3) for (int i = 0; i < 4; i++) r.v[i] = *(const uint32_t*)(rdram + (r.a & 0xFFFFFC) + i * 4); }
         usleep(ms * 1000);
         int bad[6] = {0}; uint32_t first[6] = {0};
-        for (auto& r : R) if (hsh(r.a, r.n) != r.h) { if (!bad[r.kind]++) first[r.kind] = r.a; }
+        for (auto& r : R) if (hsh(r.a, r.n) != r.h) { if (!bad[r.kind]++) first[r.kind] = r.a; if (r.kind == 3 && race_bad < 60) { const uint32_t* q = (const uint32_t*)(rdram + (r.a & 0xFFFFFC)); arm_log("RACE light/view %06x: %08x %08x %08x %08x -> %08x %08x %08x %08x\n", r.a, r.v[0], r.v[1], r.v[2], r.v[3], q[0], q[1], q[2], q[3]); } }
         int tot = 0; for (int k = 0; k < 6; k++) tot += bad[k];
         race_frames++; if (tot) { race_bad++; if (race_bad < 60) { arm_log("RACE dl %u:", dls); for (int k = 0; k < 6; k++) if (bad[k]) arm_log(" %d %s (first %06x)", bad[k], nm[k], first[k]); arm_log("\n"); } }
         if (race_frames % 500 == 0) arm_log("RACE summary: %d of %d display lists overwritten while in use\n", race_bad, race_frames);
     }
+    uint32_t fb[4] = {0}, drawn[4] = {0}, last_v = 0, lat = 0, last_dls = 0; int nfb = 0, last_st = -1, newpics = 0;
     int race_frames = 0, race_bad = 0;
     void send_dummy_workload(uint32_t) override {}
     void update_screen() override {
         g_pres_n++;
+        if (getenv("REMIX_VILOG")) {
+            auto* vi = get_vi_regs(); uint32_t o = vi->VI_ORIGIN_REG & 0xFFFFFF; int k = -1;
+            for (int i = 0; i < 4; i++) if (fb[i] && o >= fb[i] && o < fb[i] + 2560) k = i;
+            const int st = k < 0 ? 2 : vi->VI_H_START_REG == 0 ? 0 : 1; const uint32_t v = k < 0 ? 0 : drawn[k];
+            if (st != last_st) { arm_log("VI: present %d state %d origin %06x hstart %08x list %u\n", g_pres_n.load(), st, o, vi->VI_H_START_REG, v); last_st = st; }
+            if (st == 1 && v != last_v) { newpics++; lat += dls - v; last_v = v; }
+            if (g_pres_n % 600 == 0) { arm_log("VI: %d new pictures in 600 presents, %u lists drawn, shown picture is %.2f lists behind\n", newpics, dls - last_dls, newpics ? (double)lat / newpics : 0.0); newpics = 0; lat = 0; last_dls = dls; }
+        }
         // REMIX_POKE="addr(hex) byte from to": write one RDRAM byte at every present in that range (e.g. 800A4AE7 = the 1P stage, to test later stages)
         { static unsigned a = 0, v = 0; static int f0 = 0, f1 = 0; static bool ok = [] { const char* e = getenv("REMIX_POKE"); return e && sscanf(e, "%x %x %d %d", &a, &v, &f0, &f1) == 4; }();
           if (ok && g_pres_n >= f0 && g_pres_n <= f1) rdram[(a & 0xFFFFFF) ^ 3] = (uint8_t)v; }

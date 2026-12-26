@@ -235,7 +235,7 @@ void recomp_run(const recomp::Configuration& cfg, void (*pump)(void*), void* pum
     sStatus.store(1);
 
     while (!exited.load()) {
-        ultramodern::sleep_milliseconds(1);
+        ultramodern::sleep_milliseconds(4);
         if (pump) pump(pump_data);
     }
     graphics_shutdown_ready.signal();

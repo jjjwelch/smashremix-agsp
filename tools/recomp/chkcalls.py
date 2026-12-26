@@ -20,7 +20,7 @@ for f in glob.glob(os.path.join(d, 'funcs_*.c')):
         call = m.group(2); t = re.search(r'\((0x[0-9A-F]+|ctx->r\d+)\)', call); 
         return '%s{ chk_t c_; unsigned t_ = (unsigned)(%s); chk_in(&c_, ctx); %s chk_out(&c_, ctx, "%s", t_, __func__); }' % (m.group(1), t.group(1) if t else '0', call, m.group(3) or 'ind')
     s, k = pat.subn(rep, s); n += k
-    s = re.sub(r'(?m)^(RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{\n)', r'\1    chk_ring[chk_ri++ & 63] = __func__;\n', s)
+    s = re.sub(r'(?m)^(RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{\n)', r'\1    chk_ring[chk_ri++ & 63] = __func__;\n', s)
     open(f, 'w').write(s.replace('#include "recomp.h"', '#include "recomp.h"\n#include "chk.h"', 1))
 open(os.path.join(d, 'funcs_9999.c'), 'w').write('''#include "recomp.h"
 #include "chk.h"

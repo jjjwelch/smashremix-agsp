@@ -27,7 +27,7 @@ for m in re.finditer(r'\[\[section\]\]\s*name = "([^"]+)"\s*rom = 0x[0-9A-Fa-f]+
     fs = [(f.group(1), int(f.group(2), 16), int(f.group(3), 16)) for f in re.finditer(r'\{ name = "([^"]+)", vram = (0x[0-9A-Fa-f]+), size = (0x[0-9A-Fa-f]+) \}', m.group(4))]
     secs.append((m.group(1), int(m.group(2), 16), int(m.group(3), 16), fs))
 sec_of = {f[0]: s for s in secs for f in s[3]}
-blk = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{\n', re.M)
+blk = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{\n', re.M)
 hook_funcs = {}
 hook_sections = {}      # Remix function start -> overlay sections whose code calls/jumps to it
 remix_j = {}            # Remix function name -> `j` targets into overlay addresses

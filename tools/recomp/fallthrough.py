@@ -6,7 +6,7 @@ usage: fallthrough.py GENDIR"""
 import re, sys, glob, os
 DBG = bool(os.environ.get('FT_DEBUG'))
 INS = re.compile(r'^\s*// 0x([0-9A-F]{8}):\s+(\S+)')
-FN = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{')
+FN = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{')
 TERM = {'j', 'jr', 'b', 'break'}
 
 def parse(lines):

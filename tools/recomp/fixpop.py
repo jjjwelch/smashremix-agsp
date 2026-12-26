@@ -8,7 +8,7 @@ d = sys.argv[1]
 src = {f: open(f).read() for f in glob.glob(os.path.join(d, 'funcs_*.c'))}
 body = {}
 for s in src.values():
-    for m in re.finditer(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{(.*?)^;\}', s, re.S | re.M): body[m[1]] = m[2]
+    for m in re.finditer(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{(.*?)^;\}', s, re.S | re.M): body[m[1]] = m[2]
 addr = collections.defaultdict(set)      # address -> C functions that can be there
 inl = open(os.path.join(d, 'recomp_overlays.inl')).read()
 ram = {m[2]: int(m[1], 16) for m in re.finditer(r'\.ram_addr = (0x[0-9A-F]+), \.size = 0x[0-9A-F]+, \.funcs = (\w+)', inl)}

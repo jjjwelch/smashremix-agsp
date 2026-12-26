@@ -392,7 +392,7 @@ static void log_open(void)
     dup2(fileno(sLog), 1);
     dup2(fileno(sLog), 2);
     setvbuf(stdout, NULL, _IOLBF, 0);
-    arm_log("Smash Remix console port, build fix42\n");
+    arm_log("Smash Remix console port, build fix43\n");
     crash_install();
 }
 
@@ -732,7 +732,7 @@ int main(int argc, char **argv)
     arm_perf_start();
     return remix_main(argc, argv);
 }
-int g_c1cs; uint64_t g_hi, g_lo;  /* see tools/recomp/fixlocals.py */
+int g_c1cs; uint32_t g_hi, g_lo;  /* see tools/recomp/fixlocals.py */
 
 /* an indirect call came back with a different stack pointer (see CALL_IND) */
 void arm_sp_mismatch(unsigned target, unsigned sp_before, unsigned sp_after)

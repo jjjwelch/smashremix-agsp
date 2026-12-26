@@ -42,6 +42,8 @@ static std::unordered_map<uint32_t, uint16_t> code_sections_by_rom{};
 static std::unordered_map<uint32_t, uint16_t> patch_code_sections_by_rom{};
 static std::vector<LoadedSection> loaded_sections{};
 static std::unordered_map<int32_t, recomp_func_t*> func_map{};
+extern "C" { struct fn_cache_entry fn_cache[2048]; }        // see LOOKUP_FUNC in recomp.h
+static void forget_cached() { memset(fn_cache, 0xFF, sizeof fn_cache); }
 static std::unordered_map<std::string, recomp_func_t*> base_exports{};
 static std::unordered_map<std::string, recomp_func_ext_t*> ext_base_exports{};
 static std::unordered_map<std::string, size_t> base_events;
@@ -156,13 +158,14 @@ std::span<const RelocEntry> recomp::overlays::get_section_relocs(uint16_t code_s
 }
 
 void recomp::overlays::add_loaded_function(int32_t ram, recomp_func_t* func) {
-    func_map[ram] = func;
+    forget_cached(); func_map[ram] = func;
 }
 
 void load_overlay(size_t section_table_index, int32_t ram) {
     arm_log("ovl: load section %zu at 0x%08X\n", section_table_index, (uint32_t)ram);
     const SectionTableEntry& section = sections_info.code_sections[section_table_index];
 
+    forget_cached();
     // overlays share RAM: code left by whatever was loaded here before must not stay callable
     for (auto it = func_map.begin(); it != func_map.end();) {
         if ((uint32_t)it->first >= (uint32_t)ram && (uint32_t)it->first < (uint32_t)ram + section.size) it = func_map.erase(it);
@@ -178,6 +181,7 @@ void load_overlay(size_t section_table_index, int32_t ram) {
 }
 
 static void load_special_overlay(const SectionTableEntry& section, int32_t ram) {
+    forget_cached();
     for (size_t function_index = 0; function_index < section.num_funcs; function_index++) {
         const FuncEntry& func = section.funcs[function_index];
         func_map[ram + func.offset] = func.func;
@@ -235,7 +239,7 @@ extern "C" void unload_overlay_by_id(uint32_t id) {
         for (size_t func_index = 0; func_index < section.num_funcs; func_index++) {
             const auto& func = section.funcs[func_index];
             uint32_t func_address = func.offset + find_it->loaded_ram_addr;
-            func_map.erase(func_address);
+            forget_cached(); func_map.erase(func_address);
         }
         // Reset the section's address in the address table
         section_addresses[section.index] = section.ram_addr;
@@ -278,7 +282,7 @@ extern "C" void unload_overlays(int32_t ram_addr, uint32_t size) {
             for (size_t func_index = 0; func_index < section.num_funcs; func_index++) {
                 const auto& func = section.funcs[func_index];
                 uint32_t func_address = func.offset + it->loaded_ram_addr;
-                func_map.erase(func_address);
+                forget_cached(); func_map.erase(func_address);
             }
             // Reset the section's address in the address table
             section_addresses[section.index] = section.ram_addr;
@@ -292,7 +296,7 @@ extern "C" void unload_overlays(int32_t ram_addr, uint32_t size) {
 }
 
 void recomp::overlays::init_overlays() {
-    func_map.clear();
+    forget_cached(); func_map.clear();
     section_addresses = (int32_t *)calloc(sections_info.total_num_sections, sizeof(int32_t));
 
     // Sort the executable sections by rom address
@@ -393,6 +397,7 @@ extern "C" recomp_func_t * get_function(int32_t addr) {
         assert(false);
         std::exit(EXIT_FAILURE);
     }
+    fn_cache[((uint32_t)addr >> 2) & 2047] = { addr, func_find->second };
     return func_find->second;
 }
 

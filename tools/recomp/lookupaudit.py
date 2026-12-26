@@ -13,7 +13,7 @@ for m in re.finditer(r'static FuncEntry section_(\d+)_\w+_funcs\[\] = \{(.*?)\n\
         for f, o in re.findall(r'\.func = (\w+), \.offset = (0x[0-9A-F]+)', m[2]): s['ents'].add(s['ram'] + int(o, 16)); s['fn'].append(f)
 body = {}
 for f in glob.glob('funcs_*.c'):
-    for m in re.finditer(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{(.*?)^;\}', open(f).read(), re.S | re.M): body[m[1]] = m[2]
+    for m in re.finditer(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{(.*?)^;\}', open(f).read(), re.S | re.M): body[m[1]] = m[2]
 con = {n: {int(a, 16) for a in re.findall(r'LOOKUP_FUNC\(0x([0-9A-F]{8})\)', b)} for n, b in body.items()}
 G = set(secs[max(secs, key=lambda k: secs[k]['ram'] if secs[k]['name'] == 'remix' else 0)]['fn'])
 calls = {n: {c for c in re.findall(r'(\w+)\(rdram, ctx\);', body[n]) if c in G} for n in body}

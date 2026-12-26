@@ -4,7 +4,7 @@ restores $ra from the caller's frame, so `jr ra` returns from the CALLER's calle
 the call would return and the caller would run its epilogue a second time. Make the call site return.
 usage: tailchunks.py GENDIR"""
 import re, sys, glob
-FN = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\* ctx\) \{')
+FN = re.compile(r'^RECOMP_FUNC void (\w+)\(uint8_t\* rdram, recomp_context\*(?: __restrict)? ctx\) \{')
 ADJ = re.compile(r'ctx->r29 = ADD32\(ctx->r29, (-?)0X([0-9A-F]+)\)')
 CALL = re.compile(r'^(\s+)(\w+)\(rdram, ctx\);$')
 
