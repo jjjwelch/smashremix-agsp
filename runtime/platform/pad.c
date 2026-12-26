@@ -155,11 +155,13 @@ static float Axis(int v, int dead)
 
     if (a < dead)
         return 0.0f;
-    out = (float)(a - dead) / (float)(32767 - dead);
+    out = (float)(a - dead) / (float)(30500 - dead);      /* the edge is reached a little early: sticks wear, and corners fall short */
     if (out > 1.0f)
         out = 1.0f;
     return v < 0 ? -out : out;
 }
+
+int pad_reach;      /* how far any stick was pushed since the last look (for the log), 0..32767 */
 
 int pad_state(int port, PadState *p)
 {
@@ -190,6 +192,8 @@ int pad_state(int port, PadState *p)
     src_stick(s, m->stick, &sx, &sy);
     p->x = Axis(sx, 5000);
     p->y = -Axis(sy, 5000);
+    if (abs(sx) > pad_reach) pad_reach = abs(sx);
+    if (abs(sy) > pad_reach) pad_reach = abs(sy);
     src_stick(s, m->stick2, &rx, &ry);
     p->rx = Axis(rx, 5000);
     p->ry = -Axis(ry, 5000);

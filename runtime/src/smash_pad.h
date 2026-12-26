@@ -13,6 +13,10 @@
 //
 // The game has no smash button: a smash is Attack pressed together with a flick of the stick. The smash button does both for a moment, the way
 // the stick is held or else the way the fighter last moved.
+//
+// Running: the game only runs when the stick gets from the middle to the edge within three frames; slower than that the fighter walks for as
+// long as the stick is held, even right at the edge. A modern stick has a longer way to go, so when a fighter stands or walks with the
+// stick at the edge, the flick is made up here (two frames in the middle, then the edge). Part of the way still walks. remix.ini: runhelp=0 for none.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -40,21 +44,40 @@ public:
             if (rs && !p.rs) start(p, in.rx, in.ry, sx, sy);
             else if (in.sel && !p.sel) { if (fabsf(sx) > 0.3f || fabsf(sy) > 0.3f) start(p, sx, sy, sx, sy); else start(p, p.facing, 0, 0, 0); }
             p.rs = rs; p.sel = in.sel;
+            run_help(p, rdram, port & 3, in, sx, sy);
             if (p.wait > 0) { p.wait--; sx = sy = 0; }
             else if (p.left > 0) { p.left--; b |= A; sx = p.dx; sy = p.dy; }
             else if (rs || in.sel) b |= A;
         }
         *buttons = (uint16_t)b; *x = sx; *y = sy;
     }
+    static inline unsigned runs = 0;        // times a run was helped along (for the log)
 private:
     enum { MENU, FIGHT, TRAINING };
-    struct P { float facing = 1, dx = 0, dy = 0; int wait = 0, left = 0; bool sel = false, rs = false; } pads[4];
+    struct P { float facing = 1, dx = 0, dy = 0; int wait = 0, left = 0, edge = 0, let_go = 0, push = 0; bool sel = false, rs = false; } pads[4];
     static void start(P& p, float x, float y, float sx, float sy) {
         if (fabsf(x) >= fabsf(y)) { p.dx = x > 0 ? 1.f : -1.f; p.dy = 0; p.facing = p.dx; } else { p.dx = 0; p.dy = y > 0 ? 1.f : -1.f; }
         p.left = 6;                                     // game frames
         // walking that way already: a flick only counts from the middle, so let go for two frames. (Running, it is the dash attack.)
         const float along = sx * p.dx + sy * p.dy;
         p.wait = along > 0.2f && along < 0.85f ? 2 : 0;
+    }
+    static uint32_t word(const uint8_t* m, uint32_t a) { return *(const uint32_t*)(m + (a & 0xFFFFFC)); }
+    // what the fighter of a pad is doing (its action number), ~0 if there is none
+    static uint32_t action(const uint8_t* m, int port) {
+        const uint32_t info = word(m, 0x800A50E8); if ((info >> 24) != 0x80) return ~0u;
+        const uint32_t g = word(m, info + 0x20 + 0x74 * port + 0x58); if ((g >> 24) != 0x80) return ~0u;
+        const uint32_t f = word(m, g + 0x84); return (f >> 24) == 0x80 ? word(m, f + 0x24) : ~0u;
+    }
+    static void run_help(P& p, const uint8_t* m, int port, const PadState& in, float& sx, float& sy) {
+        static const bool on = arm_cfg_int("runhelp", 1) != 0;
+        const bool edge = fabsf(in.x) >= 0.8f && fabsf(in.x) > fabsf(in.y) * 1.2f;
+        if (!on || !edge || p.wait > 0 || p.left > 0 || (in.buttons & 0x2010)) { p.edge = p.let_go = p.push = 0; return; }       // (not while shielding or grabbing)
+        if (p.let_go > 0) { p.let_go--; sx = sy = 0; if (!p.let_go) p.push = 3; return; }
+        if (p.push > 0) { p.push--; sx = in.x > 0 ? 1.f : -1.f; sy = 0; return; }
+        const uint32_t a = action(m, port);
+        if (a < 0x0A || a > 0x0D) { p.edge = 0; return; }                           // only standing (0A) or walking (0B-0D)
+        if (++p.edge > 2) { p.edge = 0; p.let_go = 2; p.let_go--; sx = sy = 0; runs++; }      // a real flick has turned into a dash by now
     }
     static uint32_t byte(const uint8_t* m, uint32_t a) { return m[(a & 0xFFFFFF) ^ 3]; }
     static int place(const uint8_t* m) {

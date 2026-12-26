@@ -11,6 +11,7 @@ int pad_count(void);
  * rx/ry the second stick (-1..1, up is +). 0 if no such pad. */
 typedef struct { uint16_t buttons; int sel; float x, y, rx, ry; } PadState;
 int pad_state(int port, PadState *p);
+extern int pad_reach;
 #ifdef __cplusplus
 }
 #endif

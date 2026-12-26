@@ -413,7 +413,7 @@ static void log_open(void)
     dup2(fileno(sLog), 1);
     dup2(fileno(sLog), 2);
     setvbuf(stdout, NULL, _IOLBF, 0);
-    arm_log("Smash Remix console port, build fix44\n");
+    arm_log("Smash Remix console port, build fix45\n");
     crash_install();
 }
 
