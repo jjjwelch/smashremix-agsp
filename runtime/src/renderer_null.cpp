@@ -27,6 +27,9 @@ public:
     void send_dummy_workload(uint32_t) override {}
     void update_screen() override {
         g_pres_n++;
+        // REMIX_POKE="addr(hex) byte from to": write one RDRAM byte at every present in that range (e.g. 800A4AE7 = the 1P stage, to test later stages)
+        { static unsigned a = 0, v = 0; static int f0 = 0, f1 = 0; static bool ok = [] { const char* e = getenv("REMIX_POKE"); return e && sscanf(e, "%x %x %d %d", &a, &v, &f0, &f1) == 4; }();
+          if (ok && g_pres_n >= f0 && g_pres_n <= f1) rdram[(a & 0xFFFFFF) ^ 3] = (uint8_t)v; }
         if (++frames % 600 == 0) arm_log("null renderer: %u frames, %u display lists\n", frames, dls);
         arm_frame_presented();
     }
