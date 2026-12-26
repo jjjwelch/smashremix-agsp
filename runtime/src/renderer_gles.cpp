@@ -432,14 +432,16 @@ private:
                     uint8_t byte = rd8(row + ((x >> 1) ^ sw));
                     uint8_t n = (x & 1) ? (byte & 15) : (byte >> 4);
                     hash = fnv(hash, n);
-                    if (t.fmt == FMT_CI) { uint16_t c = tlut[(t.palette * 16 + n) & 255]; tlut_color(c, tlut_type, r, g, b, a); }
+                    if (t.fmt == FMT_CI && !(tlut_type & 2)) { r = g = b = a = (uint32_t)(t.palette << 4 | n); }      // palettes off: the RDP uses the index itself
+                    else if (t.fmt == FMT_CI) { uint16_t c = tlut[(t.palette * 16 + n) & 255]; tlut_color(c, tlut_type, r, g, b, a); }
                     else if (t.fmt == FMT_IA) { uint32_t i = ((n >> 1) << 5) | ((n >> 1) << 2) | ((n >> 1) >> 1); r = g = b = i; a = (n & 1) ? 255 : 0; }
                     else { r = g = b = a = n * 17; }
                     break; }
                 case SIZ_8: {
                     uint8_t v = rd8(row + (x ^ sw));
                     hash = fnv(hash, v);
-                    if (t.fmt == FMT_CI) { uint16_t c = tlut[v]; tlut_color(c, tlut_type, r, g, b, a); }
+                    if (t.fmt == FMT_CI && !(tlut_type & 2)) { r = g = b = a = v; }
+                    else if (t.fmt == FMT_CI) { uint16_t c = tlut[v]; tlut_color(c, tlut_type, r, g, b, a); }
                     else if (t.fmt == FMT_IA) { r = g = b = (v >> 4) * 17; a = (v & 15) * 17; }
                     else { r = g = b = a = v; }
                     break; }
