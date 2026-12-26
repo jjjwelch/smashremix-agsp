@@ -218,7 +218,7 @@ private:
     struct Memo { uint64_t k0, k1; uint32_t frame; GLuint id; int w, h; } memo[512]{};      // tile set-up -> texture, within one frame
     uint32_t pal_hash[16]{};
     Prog flat_prog{};
-    GLuint vsh = 0;
+    GLuint vsh = 0; bool vsh_plain = false;
 
     // ------------------------------------------------------------------ memory access (host-endian words, N64 byte order via xor)
     inline uint32_t phys(uint32_t a) const { return (seg[(a >> 24) & 0xF] + (a & 0xFFFFFF)) & 0xFFFFFF; }
@@ -248,6 +248,14 @@ private:
         GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
         if (!ok) { char log[1024]; glGetProgramInfoLog(p, sizeof(log), nullptr, log); arm_log("link error: %s\n", log); }
         return p;
+    }
+
+    // texture coordinates leave the vertex shader in full precision where the driver takes that (fragment shaders are 16-bit on the Mali-400)
+    void make_vsh(const char* prec) {
+        std::string v = "attribute vec4 aPos; attribute vec4 aColor; attribute vec2 aTex;\nuniform vec4 uTexA; uniform vec4 uTexB;\nvarying lowp vec4 vColor; varying ";
+        v += prec; v += " vec2 vUV0; varying "; v += prec;
+        v += " vec2 vUV1;\nvoid main() { gl_Position = aPos; vColor = aColor; vUV0 = (aTex - uTexA.xy) * uTexA.zw; vUV1 = (aTex - uTexB.xy) * uTexB.zw; }\n";
+        vsh = compile(GL_VERTEX_SHADER, v.c_str());
     }
 
     void init_gl() {
@@ -282,12 +290,7 @@ private:
         }
         arm_log("gfx: %s, depth %d bits\n", (const char*)glGetString(GL_RENDERER), d24 ? 24 : 16);
 
-        static const char* vs =
-            "attribute vec4 aPos; attribute vec4 aColor; attribute vec2 aTex;\n"
-            "uniform vec4 uTexA; uniform vec4 uTexB;\n"
-            "varying lowp vec4 vColor; varying highp vec2 vUV0; varying highp vec2 vUV1;\n"
-            "void main() { gl_Position = aPos; vColor = aColor; vUV0 = (aTex - uTexA.xy) * uTexA.zw; vUV1 = (aTex - uTexB.xy) * uTexB.zw; }\n";
-        vsh = compile(GL_VERTEX_SHADER, vs);
+        make_vsh("highp");
 
         static const char* fs_flat =
             "precision mediump float; uniform vec4 uFill; void main() { gl_FragColor = uFill; }\n";
@@ -428,6 +431,8 @@ private:
         GLuint f = compile(GL_FRAGMENT_SHADER, s.c_str());
         Prog p{};
         p.id = link(vsh, f);
+        GLint linked = 0; glGetProgramiv(p.id, GL_LINK_STATUS, &linked);
+        if (!linked && !vsh_plain) { vsh_plain = true; make_vsh("mediump"); p.id = link(vsh, f); }
         static const char* names[U_COUNT] = { "uPrim", "uEnv", "uFog", "uBlend", "uFill", "uTexA", "uTexB", "uTex0", "uTex1", "uPrimLod" };
         for (int i = 0; i < U_COUNT; i++) p.loc[i] = glGetUniformLocation(p.id, names[i]);
         p.loc[20] = (GLint)blend_mode;      // remembered with the program
