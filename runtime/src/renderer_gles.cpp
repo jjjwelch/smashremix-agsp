@@ -91,7 +91,7 @@ struct DrawState {
 struct Cmd { uint32_t state, first, count; uint8_t kind; uint8_t target; int16_t sc[4]; };      // kind: 0 draw, 1 clear depth
 
 // ------------------------------------------------------------------------------------------------ renderer
-uint32_t gfxtest_target_ = 0;      // last frame buffer drawn to (for the off-line test)
+uint32_t gfxtest_skipped_ = 0, gfxtest_target_ = 0;      // last frame buffer drawn to (for the off-line test)
 class GlesRenderer : public RendererContext {
 public:
     GlesRenderer(uint8_t* rdram_) : rdram(rdram_) {
@@ -150,7 +150,7 @@ public:
         uint32_t s[16] = { 0 }, z = zimg ? phys(zimg) : 0, c = 0; int left = 20000;
         find_target((uint32_t)task->t.data_ptr, s, z, c, left, 0);
         for (Target& t : targets) if (t.addr && t.addr == c) t.stale = true;
-        skipped_addr = c;
+        skipped_addr = gfxtest_skipped_ = c;
     }
 
     void update_screen() override {
@@ -1192,6 +1192,7 @@ if (zimg && phys(cimg) == phys(zimg)) { clear_depth(std::max(sc_ulx, x0), std::m
 
 }  // namespace
 
+uint32_t gfxtest_skipped() { return gfxtest_skipped_; }
 uint32_t gfxtest_last_target() { return gfxtest_target_; }
 std::unique_ptr<RendererContext> make_gles_renderer(uint8_t* rdram, WindowHandle) {
     auto r = std::make_unique<GlesRenderer>(rdram);

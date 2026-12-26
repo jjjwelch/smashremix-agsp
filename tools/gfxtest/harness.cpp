@@ -34,7 +34,7 @@ void arm_window_swap(void) {
 }
 }
 std::unique_ptr<RendererContext> make_gles_renderer(uint8_t*, WindowHandle);
-uint32_t gfxtest_last_target();
+uint32_t gfxtest_last_target(); uint32_t gfxtest_skipped();
 // gfxtest dump.bin out.ppm, or gfxtest -seq OUTDIR dump.bin ... (one renderer for all of them, as in the game: out files are OUTDIR/<n>.ppm)
 int main(int argc, char** argv) {
     uint8_t* rdram = (uint8_t*)malloc((16 << 20) + 64);
@@ -48,6 +48,9 @@ int main(int argc, char** argv) {
         if (!r) return 1;
         OSTask t; memset(&t, 0, sizeof t); t.t.data_ptr = dl;
         for (int n = getenv("GT_LOOP") ? atoi(getenv("GT_LOOP")) : 0; n > 0; n--) { r->send_dl(&t); if (!getenv("GT_NODRAW")) r->finish_dl(); }      // timing: the renderer reports ms per list
+        if (seq && getenv("GT_SKIP") && (i % atoi(getenv("GT_SKIP"))) == 0) {       // left out: its frame buffer goes on screen, the picture must stay
+            r->skip_dl(&t); vi.VI_ORIGIN_REG = gfxtest_skipped() + 640; vi.VI_H_START_REG = 0x6C02EC; r->update_screen(); continue;
+        }
         r->send_dl(&t); r->finish_dl();
         vi.VI_ORIGIN_REG = getenv("GT_ORIGIN") ? strtoul(getenv("GT_ORIGIN"), 0, 16) : gfxtest_last_target(); vi.VI_H_START_REG = 0x6C02EC;
         r->update_screen();
