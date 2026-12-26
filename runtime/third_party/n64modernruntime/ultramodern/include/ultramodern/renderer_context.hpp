@@ -84,6 +84,8 @@ namespace ultramodern {
 
                 virtual void enable_instant_present() = 0;
                 virtual void send_dl(const OSTask* task) = 0;
+                // second half of a display list: drawing (the RDP); send_dl is everything that reads the game's memory (the RSP)
+                virtual void finish_dl() {}
                 virtual void send_dummy_workload(uint32_t fb_address) = 0;
                 virtual void update_screen() = 0;
                 virtual void shutdown() = 0;

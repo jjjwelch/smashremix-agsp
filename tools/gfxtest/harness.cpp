@@ -34,6 +34,7 @@ void arm_window_swap(void) {
 }
 }
 std::unique_ptr<RendererContext> make_gles_renderer(uint8_t*, WindowHandle);
+uint32_t gfxtest_last_target();
 int main(int argc, char** argv) {
     FILE* f = fopen(argv[1], "rb"); outfn = argv[2];
     uint32_t dl; fread(&dl, 4, 1, f);
@@ -41,8 +42,8 @@ int main(int argc, char** argv) {
     auto r = make_gles_renderer(rdram, {});
     if (!r) return 1;
     OSTask t; memset(&t, 0, sizeof t); t.t.data_ptr = dl;
-    r->send_dl(&t);
-    vi.VI_ORIGIN_REG = 0x1000;
+    r->send_dl(&t); r->finish_dl();
+    vi.VI_ORIGIN_REG = getenv("GT_ORIGIN") ? strtoul(getenv("GT_ORIGIN"), 0, 16) : gfxtest_last_target(); vi.VI_H_START_REG = 0x6C02EC;
     r->update_screen();
     fprintf(stderr, "done\n");
 }

@@ -7,11 +7,15 @@
 #include <cstdlib>
 #include <atomic>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <GLES2/gl2.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "recomp.h"
 #include "renderer.h"
@@ -21,7 +25,7 @@ extern "C" {
 #include "arm_window.h"
 
 std::atomic<int> g_dl_n{0}, g_pres_n{0};
-static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_cmds = getenv("GFX_CMDS") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
+static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_cmds = getenv("GFX_CMDS") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_targets = getenv("REMIX_TARGETS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
 }
 
 using namespace ultramodern::renderer;
@@ -41,11 +45,11 @@ Mtx mtx_mul(const Mtx& a, const Mtx& b) {     // row vectors: v * a * b
 Mtx mtx_identity() { Mtx r{}; for (int i = 0; i < 4; i++) r.m[i][i] = 1.0f; return r; }
 
 struct Vtx {
-    float x, y, z, w;       // clip space
-    float r, g, b, a;       // shade (lit or vertex colour); a also carries fog
+    float x, y, z, w;       // clip space, y already flipped if the viewport is
     float s, t;             // texels (scaled by the texture command), tile origin not yet subtracted
-    float nx, ny, nz;       // unused after lighting
-    bool lit_valid;
+    uint8_t c[4];           // shade (lit or vertex colour); alpha also carries fog
+    uint8_t out;            // which clip planes it is outside of
+    int32_t gi;             // index in this frame's vertex buffer, -1 if not copied there yet
 };
 
 struct Tile {
@@ -55,13 +59,13 @@ struct Tile {
     bool size_set;
 };
 
-struct Load { uint32_t src; uint32_t stride; bool valid; bool block; uint32_t dxt; };
+struct Load { uint32_t src; uint32_t stride; bool valid; bool block; uint32_t dxt; uint32_t word0; uint32_t line; };      // word0: first 64-bit word of the block this address is part of
 
 struct Light { float r, g, b; float dx, dy, dz; };
 
-struct GlVertex { float x, y, z, w, r, g, b, a, s, t; };
+struct GlVertex { float x, y, z, w, s, t; uint8_t c[4]; };
 
-struct Prog { GLuint id; GLint loc[24]; };
+struct Prog { GLuint id; GLint loc[24]; float cur[8][4]; bool has[8]; };
 
 enum { U_PRIM, U_ENV, U_FOG, U_BLEND, U_FILL, U_TEXA, U_TEXB, U_TEX0, U_TEX1, U_PRIMLOD, U_COUNT };
 
@@ -73,9 +77,19 @@ struct ShaderKey {
 };
 struct ShaderKeyHash { size_t operator()(const ShaderKey& k) const { return (size_t)(k.cw0 * 2654435761u ^ k.cw1 * 40503u ^ k.mode * 97u ^ k.blend * 31u); } };
 
-struct TexEntry { GLuint id; int w, h; };
+struct TexEntry { GLuint id; int w, h; uint32_t used; };
+
+// everything a draw needs besides its vertices; compared as a whole, so colours the shader does not read are left zero
+struct DrawState {
+    Prog* prog; GLuint t0, t1;
+    float u[7][4];              // prim, env, fog, blend, texA, texB, primlod (x)
+    int16_t sc[4], vp[4];
+    uint8_t ztest, zwrite, decal, blend;
+};
+struct Cmd { uint32_t state, first, count; uint8_t kind; uint8_t target; int16_t sc[4]; };      // kind: 0 draw, 1 clear depth
 
 // ------------------------------------------------------------------------------------------------ renderer
+uint32_t gfxtest_target_ = 0;      // last frame buffer drawn to (for the off-line test)
 class GlesRenderer : public RendererContext {
 public:
     GlesRenderer(uint8_t* rdram_) : rdram(rdram_) {
@@ -95,25 +109,56 @@ public:
     uint32_t get_display_framerate() const override { return 60; }
     float get_resolution_scale() const override { return 1.0f; }
 
+    static uint64_t now_us() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000; }
+    // where the time goes, every ten seconds (per display list)
+    uint64_t us_list = 0, us_draw = 0, us_swap = 0, t_report = 0, n_lists = 0, n_draws = 0, n_verts = 0; uint32_t shows = 0;
+    void report() {
+        const uint64_t t = now_us();
+        if (!t_report) t_report = t;
+        if (t - t_report < 10000000u || !n_lists) return;
+        const double n = (double)n_lists;
+        arm_log("gfx: %.1f lists/s, each: read %.1f ms, draw %.1f ms, show %.1f ms; %.0f draws, %.0f vertices, %.2f new textures, %u kept\n", n * 1e6 / (double)(t - t_report),
+                us_list / n / 1000, us_draw / n / 1000, us_swap / n / 1000, n_draws / n, n_verts / n, tex_new / n, (unsigned)texcache.size());
+        us_list = us_draw = us_swap = n_lists = n_draws = n_verts = 0; tex_new = 0; t_report = t;
+    }
+
+    // the RSP's half: walk the display list and collect vertices and draws. Everything the game may reuse afterwards has been read by then.
     void send_dl(const OSTask* task) override {
         g_dl_n++;
         if (g_dl_n <= 6) arm_log("gfx: display list %d begins (data 0x%08x)\n", g_dl_n.load(), (unsigned)task->t.data_ptr);
+        const uint64_t t0 = now_us();
         begin_frame_state();
-        uint32_t dl = (uint32_t)task->t.data_ptr;
-        run_dl(dl, 0);
-        flush();
+        run_dl((uint32_t)task->t.data_ptr, 0);
+        us_list += now_us() - t0; n_lists++;
+    }
+    // the RDP's half: draw
+    void finish_dl() override {
+        const uint64_t t0 = now_us();
+        n_draws += cmds.size(); n_verts += verts.size();
+        submit();
         drawn_any = true;
+        us_draw += now_us() - t0;
         if (g_dl_n <= 6) arm_log("gfx: display list %d done, glError 0x%x\n", g_dl_n.load(), (unsigned)glGetError());
     }
 
     void update_screen() override {
-        auto* vi = get_vi_regs();
-        bool blank = (vi->VI_ORIGIN_REG & 0xFFFFFF) == 0 && !drawn_any;
         g_pres_n++;
-        if (g_pres_n <= 6) arm_log("gfx: present %d begins (blank %d)\n", g_pres_n.load(), (int)blank);
-        present(blank);
-        if (g_pres_n <= 6) arm_log("gfx: present %d done, glError 0x%x\n", g_pres_n.load(), (unsigned)glGetError());
-        frames_presented++;
+        auto* vi = get_vi_regs();
+        const uint32_t origin = vi->VI_ORIGIN_REG & 0xFFFFFF;
+        // the picture the video interface points at (its start address is a line or two inside the buffer)
+        const Target* t = nullptr;
+        for (const Target& q : targets) if (q.addr && origin >= q.addr && origin < q.addr + 320 * 4 * 2 && (!t || q.used > t->used)) t = &q;
+        const int state = !t ? (drawn_any ? 2 : 0) : vi->VI_H_START_REG == 0 ? 0 : 1;      // 0 black, 1 picture, 2 a buffer nothing was drawn to: keep what is there
+        if (state == 2 && shown_state >= 0) return;
+        if (state == shown_state && (state != 1 || (t->addr == shown_addr && t->version == shown_version))) return;       // same picture as before: nothing to swap or wait for
+        shown_state = state; if (t) { shown_addr = t->addr; shown_version = t->version; }
+        shows++;
+        if (shows <= 6) arm_log("gfx: present %u begins (state %d)\n", shows, state);
+        const uint64_t t0 = now_us();
+        present(state == 1 ? t->tex : 0);
+        us_swap += now_us() - t0;
+        if (shows <= 6) arm_log("gfx: present %u done, glError 0x%x\n", shows, (unsigned)glGetError());
+        report();
         arm_frame_presented();
     }
 
@@ -121,11 +166,14 @@ private:
     uint8_t* rdram;
     bool ok = false;
     bool drawn_any = false;
-    uint32_t frames_presented = 0;
     int winw = 640, winh = 480;
     int rw = 640, rh = 480;             // render target
     float scale = 2.0f;
-    GLuint fbo = 0, fbo_tex = 0, fbo_depth = 0;
+    // one picture per N64 frame buffer, as the game double/triple-buffers them; all share the depth buffer like on the console
+    struct Target { uint32_t addr = 0; GLuint fbo = 0, tex = 0; uint32_t used = 0, version = 0; };
+    Target targets[4]; int tgt = 0;             // tgt: the one being drawn to
+    GLuint rb_depth = 0;
+    uint32_t shown_addr = 0, shown_version = 0, version = 0; int shown_state = -1;
     GLuint present_prog = 0;
     GLint present_loc_tex = 0;
 
@@ -138,10 +186,10 @@ private:
     uint32_t omH = 0, omL = 0;
     uint32_t cw0 = 0, cw1 = 0;
     float prim[4] = {1, 1, 1, 1}, env[4] = {1, 1, 1, 1}, fogc[4] = {0, 0, 0, 1}, blendc[4] = {0, 0, 0, 1}, fillc[4] = {0, 0, 0, 1};
-    float primlod = 0;
+    float primlod = 0; int primz = 0;
     uint32_t fill_raw = 0;
     int fog_fm = 0, fog_fo = 0;
-    int numlights = 0; Light lights[10]; bool lights_dirty = true;
+    int numlights = 0; Light lights[10]; bool lights_dirty = true; float ldir[8][3]; float lookm[2][3];
     float vp_x = 0, vp_y = 0, vp_w = 320, vp_h = 240, vp_flipy = 1;     // N64 pixels
     bool vp_set = false;
     int sc_ulx = 0, sc_uly = 0, sc_lrx = 320 * 4, sc_lry = 240 * 4;
@@ -150,21 +198,25 @@ private:
     struct { uint8_t fmt, siz; uint16_t width; uint32_t addr; } timg{};
     uint32_t zimg = 0, cimg = 0;
     Load loads[512];
+    uint16_t owner[512]{};      // which load (by its first TMEM word) last wrote each TMEM word
     uint16_t tlut[256];
-    Vtx vtx[64];
+    Vtx vtx[64]{};
 
-    // -- batching
-    std::vector<GlVertex> batch;
-    bool batch_rect = false;
-    bool state_dirty = true;
+    // -- the frame being collected: vertices, indices and draws go to GL together at the end
+    std::vector<GlVertex> verts;
+    std::vector<uint16_t> idx;
+    std::vector<DrawState> states;
+    std::vector<Cmd> cmds;
+    GLuint vbo = 0, ibo = 0;
+    bool st_dirty = true, cur_rect = false, cur_skip = false;
+    int cur_tile = -1;
+    uint32_t frame_no = 0;
     std::unordered_map<ShaderKey, Prog, ShaderKeyHash> progs;
-    std::unordered_map<uint64_t, TexEntry> texcache;
-    std::unordered_map<uint64_t, TexEntry> rawcache;     // raw_key -> texture; w and h are the tile's own size here
+    std::unordered_map<uint64_t, TexEntry> texcache;                // raw_key -> texture
+    struct Memo { uint64_t k0, k1; uint32_t frame; GLuint id; int w, h; } memo[512]{};      // tile set-up -> texture, within one frame
+    uint32_t pal_hash[16]{};
     Prog flat_prog{};
     GLuint vsh = 0;
-    uint64_t tex_hash[2] = {0, 0};
-    GLuint cur_tex[2] = {0, 0};
-    bool tex_dirty[2] = {true, true};
 
     // ------------------------------------------------------------------ memory access (host-endian words, N64 byte order via xor)
     inline uint32_t phys(uint32_t a) const { return (seg[(a >> 24) & 0xF] + (a & 0xFFFFFF)) & 0xFFFFFF; }
@@ -200,23 +252,28 @@ private:
         scale = (float)arm_cfg_int("renderscale", 2);
         if (scale < 1) scale = 1;
         rw = (int)(320 * scale); rh = (int)(240 * scale);
-        glGenTextures(1, &fbo_tex);
-        glBindTexture(GL_TEXTURE_2D, fbo_tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenRenderbuffers(1, &fbo_depth);
-        glBindRenderbuffer(GL_RENDERBUFFER, fbo_depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, rw, rh);
-        glGenFramebuffers(1, &fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fbo_tex, 0);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, fbo_depth);
-        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) arm_log("gfx: framebuffer incomplete\n");
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        const char* ext = (const char*)glGetString(GL_EXTENSIONS); if (!ext) ext = "";
+        const bool d24 = strstr(ext, "GL_OES_depth24") != nullptr;
+        glGenRenderbuffers(1, &rb_depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, rb_depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, d24 ? 0x81A6 /* GL_DEPTH_COMPONENT24_OES */ : GL_DEPTH_COMPONENT16, rw, rh);
+        for (Target& t : targets) {
+            glGenTextures(1, &t.tex);
+            glBindTexture(GL_TEXTURE_2D, t.tex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glGenFramebuffers(1, &t.fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb_depth);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) arm_log("gfx: framebuffer incomplete\n");
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        }
+        arm_log("gfx: %s, depth %d bits\n", (const char*)glGetString(GL_RENDERER), d24 ? 24 : 16);
 
         static const char* vs =
             "attribute vec4 aPos; attribute vec4 aColor; attribute vec2 aTex;\n"
@@ -229,6 +286,7 @@ private:
             "precision mediump float; uniform vec4 uFill; void main() { gl_FragColor = uFill; }\n";
         GLuint f = compile(GL_FRAGMENT_SHADER, fs_flat);
         flat_prog.id = link(vsh, f);
+        for (GLint& l : flat_prog.loc) l = -1;
         flat_prog.loc[U_FILL] = glGetUniformLocation(flat_prog.id, "uFill");
         flat_prog.loc[U_TEXA] = glGetUniformLocation(flat_prog.id, "uTexA");
         flat_prog.loc[U_TEXB] = glGetUniformLocation(flat_prog.id, "uTexB");
@@ -372,38 +430,43 @@ private:
     int blend_mode = 0;
 
     // ------------------------------------------------------------------ textures
-    static uint64_t fnv(uint64_t h, uint8_t b) { return (h ^ b) * 1099511628211ull; }
+    // where the tile's texels are in RDRAM: the load that last filled that part of TMEM (a tile may start inside a larger load, e.g. a second image)
+    bool tile_load(const Tile& t, Load& ld) const {
+        uint32_t tm = t.tmem & 511, st = owner[tm], off = tm - st;
+        ld = loads[st];
+        if (!ld.valid) return false;
+        if (off && off < 512) {
+            if (ld.block) { ld.src += off * (t.siz == SIZ_32 ? 16 : 8); ld.word0 = off; }
+            else if (ld.line) ld.src += (off / ld.line) * ld.stride + (off % ld.line) * 8;
+        }
+        return true;
+    }
+
+    void own(uint32_t tmem, uint32_t words) { tmem &= 511; if (!words) words = 1; for (uint32_t i = tmem; i < 512 && i < tmem + words; i++) owner[i] = (uint16_t)tmem; }
 
     static uint32_t expand5(uint32_t v) { return (v << 3) | (v >> 2); }
 
-    // decode the tile's texels from RDRAM into RGBA8; returns false if there is nothing to decode
-    bool decode_tile(int ti, std::vector<uint32_t>& out, int& w, int& h, uint64_t& key) {
-        const Tile& t = tiles[ti & 7];
-        w = ((t.lrs - t.uls) >> 2) + 1;
-        h = ((t.lrt - t.ult) >> 2) + 1;
-        if (!t.size_set || w <= 0 || h <= 0 || w > 1024 || h > 1024) {
-            // never sized: derive from the row length of what was loaded
-            w = (t.line * 8 * 2) >> t.siz; if (w <= 0) w = 1; if (w > 256) w = 256;
-            h = 1; (void)h;
-            h = 32;
-        }
-        int bpp_bits = 4 << t.siz;
-        const Load& ld = loads[t.tmem & 511];
-        if (!ld.valid) { return false; }
-        uint32_t stride = ld.block ? (uint32_t)t.line * (t.siz == SIZ_32 ? 16 : 8) : ld.stride;      // RGBA32 keeps half of each texel in each half of TMEM
-        if (stride == 0) stride = (uint32_t)((w * bpp_bits + 7) / 8);
-        int hmax = 4096 / (int)(stride ? stride : 1); if (hmax < 1) hmax = 1;
+    // size of the texture for a tile. A repeating direction is exactly one mask period (the tile's own size only matters for clamping).
+    bool tile_dims(const Tile& t, const Load& ld, int& w, int& h, uint32_t& stride) const {
+        w = ((t.lrs - t.uls) >> 2) + 1; h = ((t.lrt - t.ult) >> 2) + 1;
+        if (!t.size_set || w <= 0 || h <= 0 || w > 1024 || h > 1024) { w = (t.line * 8 * 2) >> t.siz; if (w <= 0) w = 1; if (w > 256) w = 256; h = 32; }      // never sized: derive from the row length
+        if (!(t.cms & 2) && t.masks) w = 1 << std::min<int>(t.masks, 10);
+        if (!(t.cmt & 2) && t.maskt) h = 1 << std::min<int>(t.maskt, 10);
+        stride = ld.block ? (uint32_t)t.line * (t.siz == SIZ_32 ? 16 : 8) : ld.stride;      // RGBA32 keeps half of each texel in each half of TMEM
+        if (!stride) stride = (uint32_t)((w * (4 << t.siz) + 7) / 8);
+        int hmax = 4096 / (int)stride; if (hmax < 1) hmax = 1;
         if (h > hmax && ld.block) h = hmax;
         if (h > 512) h = 512;
+        return true;
+    }
+
+    // decode the tile's texels from RDRAM into RGBA8; returns false if there is nothing to decode
+    bool decode_tile(int ti, std::vector<uint32_t>& out, int& w, int& h) {
+        const Tile& t = tiles[ti & 7];
+        Load ld; if (!tile_load(t, ld)) return false;
+        uint32_t stride; tile_dims(t, ld, w, h, stride);
         out.assign((size_t)w * h, 0);
-        uint64_t hash = 14695981039346656037ull;
-        hash = fnv(hash, t.fmt); hash = fnv(hash, t.siz); hash = fnv(hash, (uint8_t)w); hash = fnv(hash, (uint8_t)(w >> 8)); hash = fnv(hash, (uint8_t)h);
         uint32_t tlut_type = (omH >> 14) & 3;
-        if (t.fmt == FMT_CI) {
-            hash = fnv(hash, (uint8_t)tlut_type);
-            int base = t.siz == SIZ_4 ? t.palette * 16 : 0, n = t.siz == SIZ_4 ? 16 : 256;
-            for (int i = 0; i < n; i++) { hash = fnv(hash, (uint8_t)tlut[base + i]); hash = fnv(hash, (uint8_t)(tlut[base + i] >> 8)); }
-        }
         // a tile larger than its mask wraps (or mirrors) inside the mask: only mask-sized texels exist in TMEM
         auto wrapc = [](int v, uint8_t mask, uint8_t cm, int n) -> int {
             if (!mask) return v;
@@ -414,7 +477,6 @@ private:
             int y = wrapc(yo, t.maskt, t.cmt, h);
             uint32_t row = ld.src + (uint32_t)y * stride;
             // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
-            // a block load leaves odd rows with their 32-bit halves swapped (the data is stored that way for it)
             for (int xo = 0; xo < w; xo++) {
                 int x = wrapc(xo, t.masks, t.cms, w);
                 // RDP: the fetch swaps odd tile rows; LoadBlock swaps the words of odd *load* lines, where the load line advances by dxt/2048 per word.
@@ -422,7 +484,7 @@ private:
                 uint32_t odd = ld.block ? (y & 1) : 0;
                 if (ld.block && ld.dxt && t.siz != SIZ_32) {
                     uint32_t xb = t.siz == SIZ_4 ? (uint32_t)(x >> 1) : t.siz == SIZ_8 ? (uint32_t)x : (uint32_t)(x * 2);
-                    uint32_t wi = (uint32_t)y * (uint32_t)t.line + (xb >> 3);
+                    uint32_t wi = ld.word0 + (uint32_t)y * (uint32_t)t.line + (xb >> 3);
                     odd ^= ((wi * ld.dxt) >> 11) & 1;
                 }
                 uint32_t sw = odd ? (t.siz == SIZ_32 ? 8u : 4u) : 0u;      // RGBA32: two texels per half word
@@ -431,7 +493,6 @@ private:
                 case SIZ_4: {
                     uint8_t byte = rd8(row + ((x >> 1) ^ sw));
                     uint8_t n = (x & 1) ? (byte & 15) : (byte >> 4);
-                    hash = fnv(hash, n);
                     if (t.fmt == FMT_CI && !(tlut_type & 2)) { r = g = b = a = (uint32_t)(t.palette << 4 | n); }      // palettes off: the RDP uses the index itself
                     else if (t.fmt == FMT_CI) { uint16_t c = tlut[(t.palette * 16 + n) & 255]; tlut_color(c, tlut_type, r, g, b, a); }
                     else if (t.fmt == FMT_IA) { uint32_t i = ((n >> 1) << 5) | ((n >> 1) << 2) | ((n >> 1) >> 1); r = g = b = i; a = (n & 1) ? 255 : 0; }
@@ -439,7 +500,6 @@ private:
                     break; }
                 case SIZ_8: {
                     uint8_t v = rd8(row + (x ^ sw));
-                    hash = fnv(hash, v);
                     if (t.fmt == FMT_CI && !(tlut_type & 2)) { r = g = b = a = v; }
                     else if (t.fmt == FMT_CI) { uint16_t c = tlut[v]; tlut_color(c, tlut_type, r, g, b, a); }
                     else if (t.fmt == FMT_IA) { r = g = b = (v >> 4) * 17; a = (v & 15) * 17; }
@@ -447,20 +507,17 @@ private:
                     break; }
                 case SIZ_16: {
                     uint16_t v = (uint16_t)((rd8(row + ((x * 2) ^ sw)) << 8) | rd8(row + ((x * 2) ^ sw) + 1));
-                    hash = fnv(hash, (uint8_t)v); hash = fnv(hash, (uint8_t)(v >> 8));
                     if (t.fmt == FMT_IA) { r = g = b = v >> 8; a = v & 255; }
                     else if (t.fmt == FMT_YUV) { r = g = b = v >> 8; }
                     else { r = expand5((v >> 11) & 31); g = expand5((v >> 6) & 31); b = expand5((v >> 1) & 31); a = (v & 1) ? 255 : 0; }
                     break; }
                 default: {
                     uint32_t o = row + ((x * 4) ^ sw); r = rd8(o); g = rd8(o + 1); b = rd8(o + 2); a = rd8(o + 3);
-                    hash = fnv(hash, (uint8_t)(r ^ g)); hash = fnv(hash, (uint8_t)(b ^ a));
                     break; }
                 }
                 out[(size_t)yo * w + xo] = r | (g << 8) | (b << 16) | (a << 24);
             }
         }
-        key = hash;
         return true;
     }
 
@@ -474,25 +531,16 @@ private:
     // everything decode_tile and get_texture depend on: tile set-up, filter, palette and the source bytes (word-wise, two 32-bit lanes)
     bool raw_key(int ti, uint64_t& key) const {
         const Tile& t = tiles[ti & 7];
-        const Load& ld = loads[t.tmem & 511];
-        if (!ld.valid) return false;
-        int w = ((t.lrs - t.uls) >> 2) + 1, h = ((t.lrt - t.ult) >> 2) + 1;
-        if (!t.size_set || w <= 0 || h <= 0 || w > 1024 || h > 1024) { w = (t.line * 8 * 2) >> t.siz; if (w <= 0) w = 1; if (w > 256) w = 256; h = 32; }
-        uint32_t rowbytes = (uint32_t)((w * (4 << t.siz) + 7) / 8);
-        uint32_t stride = ld.block ? (uint32_t)t.line * (t.siz == SIZ_32 ? 16 : 8) : ld.stride;
-        if (!stride) stride = rowbytes;
-        int hmax = 4096 / (int)stride; if (hmax < 1) hmax = 1;
-        if (h > hmax && ld.block) h = hmax;
-        if (h > 512) h = 512;
+        Load ld; if (!tile_load(t, ld)) return false;
+        int w, h; uint32_t stride, rowbytes; tile_dims(t, ld, w, h, stride);
         uint32_t a = 0x9E3779B9u, b = 0x7F4A7C15u;
         auto mix = [&](uint32_t v) { a = (a ^ v) * 0x01000193u; a ^= a >> 15; b = (b + v) * 0x85EBCA6Bu; b = (b << 13) | (b >> 19); };
         mix((uint32_t)w | ((uint32_t)h << 16));
         mix(t.fmt | (t.siz << 3) | (t.cms << 5) | (t.cmt << 7) | (t.masks << 9) | (t.maskt << 13) | (t.palette << 17) | ((uint32_t)ld.block << 21) | ((((omH >> 12) & 3) != 0) << 22) | ((uint32_t)t.size_set << 23));
-        mix(stride); mix(ld.block ? ld.dxt | ((uint32_t)t.line << 16) : 0);
+        mix(stride); mix(ld.block ? ld.dxt | ((uint32_t)t.line << 16) : 0); mix(ld.word0);
         if (t.fmt == FMT_CI) {
             mix((omH >> 14) & 3);
-            int base = t.siz == SIZ_4 ? t.palette * 16 : 0, n = t.siz == SIZ_4 ? 16 : 256;
-            for (int i = 0; i < n; i += 2) mix(tlut[base + i] | ((uint32_t)tlut[base + i + 1] << 16));
+            if (t.siz == SIZ_4) mix(pal_hash[t.palette & 15]); else for (int i = 0; i < 16; i++) mix(pal_hash[i]);
         }
         int rows = h, cols = w;      // beyond the mask the same texels repeat
         if (t.maskt && (1 << t.maskt) < rows) rows = 1 << t.maskt;
@@ -511,26 +559,27 @@ private:
     }
 
     GLuint get_texture(int ti, int& w, int& h) {
-        // most draws reuse a texture that is already uploaded: find it by the raw bytes and the tile set-up, without decoding
+        // 1. this frame already used the same tile set-up: same texture, nothing to look at
+        const Tile& T = tiles[ti & 7]; Load L; if (!tile_load(T, L)) return 0;
+        uint64_t k0 = (uint64_t)L.src | (uint64_t)(L.block ? L.dxt : L.stride) << 24 | (uint64_t)L.block << 40 | (uint64_t)T.line << 41 | (uint64_t)L.word0 << 50 | (uint64_t)T.fmt << 59 | (uint64_t)T.siz << 62;
+        uint64_t k1 = (uint64_t)((T.lrs - T.uls) & 0x1FFF) | (uint64_t)((T.lrt - T.ult) & 0x1FFF) << 13 | (uint64_t)T.cms << 26 | (uint64_t)T.cmt << 28 | (uint64_t)T.masks << 30 | (uint64_t)T.maskt << 34 |
+                      (uint64_t)T.palette << 38 | (uint64_t)((omH >> 12) & 15) << 42 | (uint64_t)T.size_set << 46;
+        if (T.fmt == FMT_CI) { uint32_t ph = 0; if (T.siz == SIZ_4) ph = pal_hash[T.palette & 15]; else for (int i = 0; i < 16; i++) ph = (ph ^ pal_hash[i]) * 0x85EBCA6Bu; k1 ^= (uint64_t)ph << 32; k0 ^= (uint64_t)ph * 0x9E3779B1u; }
+        uint32_t slot = (uint32_t)((k0 ^ (k0 >> 29) ^ k1 ^ (k1 >> 31)) * 0x9E3779B1u) >> 23;
+        Memo& m = memo[slot];
+        if (m.frame == frame_no && m.k0 == k0 && m.k1 == k1) { w = m.w; h = m.h; return m.id; }
+        // 2. an earlier frame uploaded these very bytes with this set-up
         uint64_t rk;
         if (!raw_key(ti, rk)) return 0;
-        { auto r = rawcache.find(rk); if (r != rawcache.end()) { w = r->second.w; h = r->second.h; return r->second.id; } }
+        auto it = texcache.find(rk);
+        if (it != texcache.end()) { it->second.used = frame_no; w = it->second.w; h = it->second.h; m = Memo{ k0, k1, frame_no, it->second.id, w, h }; return it->second.id; }
+        // 3. new: decode and upload
         std::vector<uint32_t> px;
-        uint64_t key;
-        if (!decode_tile(ti, px, w, h, key)) return 0;
+        if (!decode_tile(ti, px, w, h)) return 0;
         const Tile& t = tiles[ti & 7];
         bool bilerp = ((omH >> 12) & 3) != 0;
         bool rep_s = !(t.cms & 2) && t.masks != 0, rep_t = !(t.cmt & 2) && t.maskt != 0;
-        int tw = w, th = h;
-        if (rep_s) tw = pot_ceil(t.masks ? (1 << t.masks) : w);
-        if (rep_t) th = pot_ceil(t.maskt ? (1 << t.maskt) : h);
-        if (tw < w) tw = pot_ceil(w);
-        if (th < h) th = pot_ceil(h);
-        uint64_t k = key ^ ((uint64_t)tw * 0x9E3779B1ull) ^ ((uint64_t)th << 20) ^ ((uint64_t)(t.cms & 3) << 40) ^ ((uint64_t)(t.cmt & 3) << 42) ^
-                     ((uint64_t)bilerp << 44) ^ ((uint64_t)rep_s << 45) ^ ((uint64_t)rep_t << 46);
-        auto it = texcache.find(k);
-        if (it != texcache.end()) { if (rawcache.size() > 6000) rawcache.clear(); rawcache[rk] = TexEntry{ it->second.id, w, h }; return it->second.id; }
-        if (texcache.size() > 1500) { rawcache.clear(); for (auto& e : texcache) glDeleteTextures(1, &e.second.id); texcache.clear(); cur_tex[0] = cur_tex[1] = 0; }
+        const int tw = rep_s ? pot_ceil(w) : w, th = rep_t ? pot_ceil(h) : h;      // GL ES 2 repeats powers of two only
         std::vector<uint32_t> up;
         const uint32_t* data = px.data();
         if (tw != w || th != h) {
@@ -540,7 +589,7 @@ private:
             data = up.data();
         }
         if (g_dbg_texdump) {
-            static int nd = 0; char fn[64]; snprintf(fn, sizeof fn, "tex_%03d_%dx%d_f%ds%d_L%d_d%u_s%X_m%d%d.ppm", nd++, tw, th, t.fmt, t.siz, (int)t.line, loads[t.tmem & 511].dxt, loads[t.tmem & 511].src, (int)t.masks, (int)t.maskt);
+            static int nd = 0; char fn[64]; snprintf(fn, sizeof fn, "tex_%03d_%dx%d_f%ds%d_L%d_d%u_s%X_m%d%d.ppm", nd++, tw, th, t.fmt, t.siz, (int)t.line, L.dxt, L.src, (int)t.masks, (int)t.maskt);
             if (FILE* f = fopen(fn, "wb")) { fprintf(f, "P6\n%d %d\n255\n", tw, th); for (int i = 0; i < tw * th; i++) { uint32_t c = data[i]; fputc(c & 255, f); fputc((c >> 8) & 255, f); fputc((c >> 16) & 255, f); } fclose(f); }
         }
         GLuint id; glGenTextures(1, &id);
@@ -553,123 +602,172 @@ private:
         auto wrap = [&](bool rep, uint8_t cm) -> GLint { return rep ? ((cm & 1) ? GL_MIRRORED_REPEAT : GL_REPEAT) : GL_CLAMP_TO_EDGE; };
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap(rep_s, t.cms));
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap(rep_t, t.cmt));
-        texcache[k] = TexEntry{ id, tw, th };
-        rawcache[rk] = TexEntry{ id, w, h };
+        w = tw; h = th;
+        texcache[rk] = TexEntry{ id, w, h, frame_no };
+        m = Memo{ k0, k1, frame_no, id, w, h };
+        tex_new++;
         return id;
     }
 
-    // ------------------------------------------------------------------ batching and drawing
+    // ------------------------------------------------------------------ collecting and drawing
+    uint32_t tex_new = 0;
     void begin_frame_state() {
+        frame_no++;
         for (int i = 0; i < 16; i++) seg[i] = 0;
         mvtop = 0; mv[0] = mtx_identity(); proj = mtx_identity(); mvp_dirty = true;
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        batch.clear();
-        state_dirty = true;
-        tex_dirty[0] = tex_dirty[1] = true;
+        verts.clear(); idx.clear(); states.clear(); cmds.clear();
+        for (auto& v : vtx) v.gi = -1;
+        st_dirty = true; cur_tile = -1;
+        // textures nobody used for ten seconds go, so the set never has to be thrown away as a whole
+        if (texcache.size() > 1200 && frame_no % 64 == 0)
+            for (auto it = texcache.begin(); it != texcache.end();) if (frame_no - it->second.used > 600) { glDeleteTextures(1, &it->second.id); it = texcache.erase(it); } else ++it;
     }
 
-    void flush() {
-        if (batch.empty()) return;
+    // choose (or recycle) the picture for the current colour image
+    void pick_target() {
+        const uint32_t a = phys(cimg);
+        if (targets[tgt].addr == a && targets[tgt].used == frame_no) return;
+        int best = -1;
+        for (int i = 0; i < 4; i++) if (targets[i].addr == a) best = i;
+        if (best < 0) {
+            for (int i = 0; i < 4; i++) if (!(targets[i].addr && targets[i].addr == shown_addr) && (best < 0 || targets[i].used < targets[best].used)) best = i;
+            targets[best].addr = a;
+            if (g_dbg_targets) arm_log("gfx: frame buffer %06X -> picture %d (frame %u)\n", a, best, frame_no);
+        }
+        tgt = best; gfxtest_target_ = a;
+        if (targets[best].used != frame_no) { targets[best].used = frame_no; targets[best].version = ++version; }
+    }
+
+    // a state command: the next triangle looks at the whole state again (and goes on with the current draw if nothing really changed)
+    void touch() { st_dirty = true; }
+
+    static void put(float* d, const float* v, int n) { for (int i = 0; i < n; i++) d[i] = v[i]; }
+    static float tile_scale(int sh) { return sh == 0 ? 1.0f : sh <= 10 ? 1.0f / (float)(1 << sh) : (float)(1 << (16 - sh)); }
+    void scissor_px(int16_t* o, int ulx, int uly, int lrx, int lry) const {
+        int x0 = (int)(ulx * 0.25f * scale), x1 = (int)(lrx * 0.25f * scale), y0 = (int)((240 - lry * 0.25f) * scale), y1 = (int)((240 - uly * 0.25f) * scale);
+        if (x1 < x0) x1 = x0; if (y1 < y0) y1 = y0;
+        o[0] = (int16_t)x0; o[1] = (int16_t)y0; o[2] = (int16_t)(x1 - x0); o[3] = (int16_t)(y1 - y0);
+    }
+
+    // turn the RDP/RSP state into a GL state; starts a new draw if it differs from the current one
+    void resolve(bool rect, int tile) {
+        st_dirty = false; cur_rect = rect; cur_tile = tile;
         // drawing into the depth buffer's memory (particles first put an opaque mask there, then blend the same quad on screen): never visible
-        if (!(zimg && phys(cimg) == phys(zimg))) draw_batch();
-        batch.clear();
-    }
-
-    void draw_batch() {
-        { static int lim = getenv("GFX_STOP") ? atoi(getenv("GFX_STOP")) : 1 << 30; if ((int)draws >= lim) return; }
+        cur_skip = zimg && phys(cimg) == phys(zimg);
+        if (cur_skip) return;
+        pick_target();
+        DrawState d; memset(&d, 0, sizeof d);
         uint32_t cyc = (omH >> 20) & 3;
-        bool fillmode = cyc == CYC_FILL;
-        Prog* p;
-        ShaderKey key{};
-        bool zbuf_on = (geom & GM_ZBUFFER) && (omL & 0x10) && !batch_rect;
-        bool tex_on_now = false;
-        int w0 = 1, h0 = 1, w1 = 1, h1 = 1;
-        GLuint t0 = 0, t1 = 0;
-        if (fillmode) {
-            p = &flat_prog;
+        // depth comes with the vertices, or (sprites, particles) from the primitive depth register
+        const bool has_z = cyc < CYC_COPY && (rect ? (omL & 4) != 0 : (geom & GM_ZBUFFER) != 0), zcmp = has_z && (omL & 0x10), zupd = has_z && (omL & 0x20), zbuf_on = zcmp;
+        if (cyc == CYC_FILL) {
+            d.prog = &flat_prog; put(d.u[0], fillc, 3); d.u[0][3] = 1.0f; d.u[4][2] = d.u[4][3] = d.u[5][2] = d.u[5][3] = 1.0f;
         } else {
-            key.cw0 = cw0; key.cw1 = cw1;
-            tex_on_now = true;
-            key.mode = cyc | ((omL & 3) << 2) | (1u << 4);
-            key.blend = omL;
-            p = get_prog(key);
-            if (p->loc[U_TEX0] >= 0) t0 = get_texture(tex_tile_cur, w0, h0);          // samplers the shader never reads are optimised out
-            if (p->loc[U_TEX1] >= 0) t1 = get_texture((tex_tile_cur + 1) & 7, w1, h1);
-            if (!t0) { t0 = white_tex(); w0 = h0 = 1; }
-            if (!t1) { t1 = white_tex(); w1 = h1 = 1; }
-        }
-        if (g_dbg && !fillmode) {
-            const Tile& d = tiles[tex_tile_cur & 7]; const Load& dl = loads[d.tmem & 511];
-            arm_log("draw n=%zu rect=%d cyc=%u cw=%06X/%08X om=%08X/%08X tile%d fmt%d siz%d line%d tmem%d st=(%d,%d)-(%d,%d) sized%d cm%d/%d mask%d/%d  load src=%06X stride=%u block=%d valid=%d tex %dx%d\n",
-                    batch.size() / 3, (int)batch_rect, cyc, cw0, cw1, omH, omL, tex_tile_cur, d.fmt, d.siz, d.line, d.tmem, d.uls, d.ult, d.lrs, d.lrt, d.size_set, d.cms, d.cmt, d.masks, d.maskt, dl.src, dl.stride, dl.block, dl.valid, w0, h0);
-        }
-        if (g_dbg && !fillmode) for (size_t k = 0; k < batch.size() && k < 6; k++)
-            arm_log("   v%zu pos %.3f %.3f %.3f %.3f  col %.2f %.2f %.2f %.2f  st %.3f %.3f\n", k, batch[k].x, batch[k].y, batch[k].z, batch[k].w, batch[k].r, batch[k].g, batch[k].b, batch[k].a, batch[k].s, batch[k].t);
-        glUseProgram(p->id);
-        // viewport / scissor
-        if (batch_rect) glViewport(0, 0, rw, rh);
-        else glViewport((GLint)(vp_x * scale), (GLint)((240.0f - (vp_y + vp_h)) * scale), (GLsizei)(vp_w * scale), (GLsizei)(vp_h * scale));
-        glEnable(GL_SCISSOR_TEST);
-        {
-            int x0 = (int)(sc_ulx * 0.25f * scale), x1 = (int)(sc_lrx * 0.25f * scale);
-            int y0 = (int)((240 - sc_lry * 0.25f) * scale), y1 = (int)((240 - sc_uly * 0.25f) * scale);
-            if (x1 < x0) x1 = x0; if (y1 < y0) y1 = y0;
-            glScissor(x0, y0, x1 - x0, y1 - y0);
-        }
-        // depth
-        if (zbuf_on) {
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_LEQUAL);
-            glDepthMask((omL & 0x20) ? GL_TRUE : GL_FALSE);
-        } else {
-            glDisable(GL_DEPTH_TEST);
-            glDepthMask(GL_FALSE);
-        }
-        if (!fillmode && ((omL >> 10) & 3) == 2 && zbuf_on) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.0f, -1.0f); } else glDisable(GL_POLYGON_OFFSET_FILL);
-        // blend
-        int bm = fillmode ? 0 : p->loc[20];
-        if (bm & 1) {
-            static const GLenum fac[] = { GL_ONE, GL_ZERO, GL_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO };
-            glEnable(GL_BLEND);
-            glBlendFunc(fac[(bm >> 4) & 15], fac[(bm >> 8) & 15]);
-        } else glDisable(GL_BLEND);
-        glDisable(GL_CULL_FACE);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-
-        const Tile& tl0 = tiles[tex_tile_cur & 7];
-        const Tile& tl1 = tiles[(tex_tile_cur + 1) & 7];
-        if (fillmode) {
-            glUniform4f(p->loc[U_FILL], fillc[0], fillc[1], fillc[2], 1.0f);
-            glUniform4f(p->loc[U_TEXA], 0, 0, 1, 1);
-            glUniform4f(p->loc[U_TEXB], 0, 0, 1, 1);
-        } else {
-            glUniform4fv(p->loc[U_PRIM], 1, prim);
-            glUniform4fv(p->loc[U_ENV], 1, env);
-            glUniform4fv(p->loc[U_FOG], 1, fogc);
-            glUniform4fv(p->loc[U_BLEND], 1, blendc);
-            if (p->loc[U_PRIMLOD] >= 0) glUniform1f(p->loc[U_PRIMLOD], primlod);
-            glUniform4f(p->loc[U_TEXA], tl0.uls * 0.25f, tl0.ult * 0.25f, 1.0f / (float)w0, 1.0f / (float)h0);
-            glUniform4f(p->loc[U_TEXB], tl1.uls * 0.25f, tl1.ult * 0.25f, 1.0f / (float)w1, 1.0f / (float)h1);
-            // the texture may be padded to a power of two: the shader divides by the real size, GL wraps at the padded one
-            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, t0); glUniform1i(p->loc[U_TEX0], 0);
-            glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, t1); glUniform1i(p->loc[U_TEX1], 1);
-            glActiveTexture(GL_TEXTURE0);
-            // padded size correction
-            for (int k = 0; k < 2; k++) {
-                int ti = (tex_tile_cur + k) & 7;
-                (void)ti;
+            ShaderKey key{ cw0, cw1, cyc | ((omL & 3) << 2) | (1u << 4), omL & 0xFFFF7000u };
+            Prog* p = d.prog = get_prog(key);
+            if (p->loc[U_PRIM] >= 0) put(d.u[0], prim, 4);
+            if (p->loc[U_ENV] >= 0) put(d.u[1], env, 4);
+            if (p->loc[U_FOG] >= 0) put(d.u[2], fogc, 4);
+            if (p->loc[U_BLEND] >= 0) put(d.u[3], blendc, 4);
+            if (p->loc[U_PRIMLOD] >= 0) d.u[6][0] = primlod;
+            d.u[4][2] = d.u[4][3] = d.u[5][2] = d.u[5][3] = 1.0f;
+            for (int k = 0; k < 2; k++) if (p->loc[k ? U_TEX1 : U_TEX0] >= 0) {       // samplers the shader never reads are optimised out
+                int w = 1, h = 1; GLuint t = get_texture((tile + k) & 7, w, h); const Tile& T = tiles[(tile + k) & 7];
+                if (!t) { t = white_tex(); w = h = 1; }
+                (k ? d.t1 : d.t0) = t;
+                float ks = tile_scale(T.shifts), kt = tile_scale(T.shiftt);
+                float* u = d.u[4 + k]; u[0] = T.uls * 0.25f / ks; u[1] = T.ult * 0.25f / kt; u[2] = ks / (float)w; u[3] = kt / (float)h;
             }
+            d.blend = (uint8_t)0;
+            blend_pack(p->loc[20], d.blend);
         }
-        (void)tex_on_now;
-        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
-        const GlVertex* v = batch.data();
-        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &v->x);
-        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &v->r);
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &v->s);
-        glDrawArrays(GL_TRIANGLES, 0, (GLsizei)batch.size());
-        draws++;
+        if (rect) { d.vp[2] = (int16_t)rw; d.vp[3] = (int16_t)rh; }
+        else { d.vp[0] = (int16_t)(vp_x * scale); d.vp[1] = (int16_t)((240.0f - (vp_y + vp_h)) * scale); d.vp[2] = (int16_t)(vp_w * scale); d.vp[3] = (int16_t)(vp_h * scale); }
+        scissor_px(d.sc, sc_ulx, sc_uly, sc_lrx, sc_lry);
+        d.ztest = zcmp ? 1 : zupd ? 2 : 0; d.zwrite = zupd; d.decal = zbuf_on && cyc != CYC_FILL && ((omL >> 10) & 3) == 2;
+        if (!cmds.empty() && !cmds.back().kind && cmds.back().target == tgt && !memcmp(&states[cmds.back().state], &d, sizeof d)) return;
+        if (g_dbg) {
+            const Tile& q = tiles[tile & 7]; Load dl{}; tile_load(q, dl);
+            arm_log("draw %zu rect=%d cyc=%u cw=%06X/%08X om=%08X/%08X tile%d fmt%d siz%d line%d tmem%d st=(%d,%d)-(%d,%d) sized%d cm%d/%d mask%d/%d shift%d/%d load src=%06X stride=%u block=%d valid=%d tex %d,%d prog %d\n",
+                    cmds.size(), (int)rect, cyc, cw0, cw1, omH, omL, tile, q.fmt, q.siz, q.line, q.tmem, q.uls, q.ult, q.lrs, q.lrt, q.size_set, q.cms, q.cmt, q.masks, q.maskt, q.shifts, q.shiftt, dl.src, dl.stride, dl.block, dl.valid, d.t0, d.t1, d.prog->id);
+        }
+        states.push_back(d);
+        cmds.push_back(Cmd{ (uint32_t)states.size() - 1, (uint32_t)idx.size(), 0, 0, (uint8_t)tgt, {} });
     }
-    int tex_tile_cur = 0;
+    static void blend_pack(int bm, uint8_t& o) { o = (bm & 1) ? (uint8_t)(1 | ((bm >> 4) & 7) << 1 | ((bm >> 8) & 7) << 4) : 0; }
+
+    inline bool begin_prim(bool rect, int tile) {
+        if (st_dirty || rect != cur_rect || tile != cur_tile) resolve(rect, tile);
+        if (cur_skip) return false;
+        if (verts.size() > 65000) { submit(); resolve(rect, tile); }      // 16-bit indices
+        return true;
+    }
+
+    void clear_depth(int x0, int y0, int x1, int y1) {       // 10.2 coordinates, already inside the scissor
+        pick_target(); Cmd c{}; c.kind = 1; c.target = (uint8_t)tgt; scissor_px(c.sc, x0, y0, x1, y1);
+        cmds.push_back(c); st_dirty = true;
+    }
+
+    // hand everything collected so far to GL
+    void submit() {
+        if (cmds.empty()) return;
+        int bound = -1;
+        if (!vbo) { glGenBuffers(1, &vbo); glGenBuffers(1, &ibo); }
+        glBindBuffer(GL_ARRAY_BUFFER, vbo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+        if (!idx.empty()) {
+            glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(GlVertex)), verts.data(), GL_STREAM_DRAW);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(idx.size() * 2), idx.data(), GL_STREAM_DRAW);
+        }
+        glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
+        glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVertex), (const void*)offsetof(GlVertex, x));
+        glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVertex), (const void*)offsetof(GlVertex, c));
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVertex), (const void*)offsetof(GlVertex, s));
+        glEnable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        const DrawState* o = nullptr; Prog* prog = nullptr; GLuint tb[2] = { 0, 0 }; int active = -1;
+        int zt = -1, zw = -1, dc = -1, bl = -1; int16_t sc[4] = { -1, -1, -1, -1 }, vp[4] = { -1, -1, -1, -1 };
+        glDepthFunc(GL_LEQUAL); glPolygonOffset(-1.0f, -1.0f);
+        static const int lim = getenv("GFX_STOP") ? atoi(getenv("GFX_STOP")) : 1 << 30;
+        static const GLenum fac[] = { GL_ONE, GL_ZERO, GL_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO };
+        static const int uloc[7] = { U_PRIM, U_ENV, U_FOG, U_BLEND, U_TEXA, U_TEXB, U_PRIMLOD };
+        for (const Cmd& c : cmds) {
+            if (c.target != bound) { bound = c.target; glBindFramebuffer(GL_FRAMEBUFFER, targets[bound].fbo); }
+            if (c.kind == 1) {
+                if (memcmp(sc, c.sc, sizeof sc)) { memcpy(sc, c.sc, sizeof sc); glScissor(sc[0], sc[1], sc[2], sc[3]); }
+                if (zw != 1) { glDepthMask(GL_TRUE); zw = 1; }
+                glClearDepthf(1.0f); glClear(GL_DEPTH_BUFFER_BIT);
+                continue;
+            }
+            if (!c.count) continue;
+            if ((int)draws >= lim) break;
+            const DrawState& d = states[c.state];
+            if (d.prog != prog) {
+                prog = d.prog; glUseProgram(prog->id);
+                if (!prog->has[7]) { prog->has[7] = true; if (prog->loc[U_TEX0] >= 0) glUniform1i(prog->loc[U_TEX0], 0); if (prog->loc[U_TEX1] >= 0) glUniform1i(prog->loc[U_TEX1], 1); }
+            }
+            if (prog == &flat_prog) setu(*prog, 0, U_FILL, d.u[0]);
+            for (int k = prog == &flat_prog ? 4 : 0; k < 7; k++) setu(*prog, k, uloc[k], d.u[k]);
+            for (int k = 0; k < 2; k++) { GLuint t = k ? d.t1 : d.t0; if (t && tb[k] != t) { if (active != k) { glActiveTexture(GL_TEXTURE0 + k); active = k; } glBindTexture(GL_TEXTURE_2D, t); tb[k] = t; } }
+            if (memcmp(sc, d.sc, sizeof sc)) { memcpy(sc, d.sc, sizeof sc); glScissor(sc[0], sc[1], sc[2], sc[3]); }
+            if (memcmp(vp, d.vp, sizeof vp)) { memcpy(vp, d.vp, sizeof vp); glViewport(vp[0], vp[1], vp[2], vp[3]); }
+            if (zt != d.ztest) { zt = d.ztest; if (zt) { glEnable(GL_DEPTH_TEST); glDepthFunc(zt == 2 ? GL_ALWAYS : GL_LEQUAL); } else glDisable(GL_DEPTH_TEST); }
+            if (zw != d.zwrite) { zw = d.zwrite; glDepthMask(zw ? GL_TRUE : GL_FALSE); }
+            if (dc != d.decal) { dc = d.decal; if (dc) glEnable(GL_POLYGON_OFFSET_FILL); else glDisable(GL_POLYGON_OFFSET_FILL); }
+            if (bl != d.blend) { if (d.blend) { if (bl <= 0) glEnable(GL_BLEND); glBlendFunc(fac[(d.blend >> 1) & 7], fac[(d.blend >> 4) & 7]); } else glDisable(GL_BLEND); bl = d.blend; }
+            glDrawElements(GL_TRIANGLES, (GLsizei)c.count, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(c.first * 2));
+            draws++; o = &d;
+        }
+        (void)o;
+        if (active > 0) glActiveTexture(GL_TEXTURE0);
+        glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        verts.clear(); idx.clear(); states.clear(); cmds.clear(); st_dirty = true;
+        for (auto& v : vtx) v.gi = -1;
+    }
+    static void setu(Prog& p, int k, int loc, const float* v) {
+        GLint l = p.loc[loc]; if (l < 0) return;
+        if (p.has[k] && !memcmp(p.cur[k], v, 16)) return;
+        memcpy(p.cur[k], v, 16); p.has[k] = true;
+        if (loc == U_PRIMLOD) glUniform1f(l, v[0]); else glUniform4fv(l, 1, v);
+    }
     uint32_t draws = 0;
     GLuint white = 0;
     GLuint white_tex() {
@@ -682,101 +780,110 @@ private:
         return white;
     }
 
-    // a state change that affects drawing flushes what was collected under the old state
-    void touch() { if (!batch.empty()) flush(); }
-
-    void emit(const GlVertex& a, const GlVertex& b, const GlVertex& c, bool rect) {
-        if (rect != batch_rect && !batch.empty()) flush();
-        batch_rect = rect;
-        tex_tile_cur = tex_tile;
-        batch.push_back(a); batch.push_back(b); batch.push_back(c);
-        if (batch.size() > 3000) flush();
-    }
-
     // ------------------------------------------------------------------ geometry
     void update_mvp() { if (mvp_dirty) { mvp = mtx_mul(mv[mvtop], proj); mvp_dirty = false; mvp_fix_valid = false; } }
 
+    // directions are brought into model space once per matrix (as the microcode does) instead of turning every normal
+    void model_dir(float x, float y, float z, float* o) const {
+        const Mtx& M = mv[mvtop];
+        float a = M.m[0][0] * x + M.m[0][1] * y + M.m[0][2] * z, b = M.m[1][0] * x + M.m[1][1] * y + M.m[1][2] * z, c = M.m[2][0] * x + M.m[2][1] * y + M.m[2][2] * z;
+        float l = a * a + b * b + c * c; l = l > 0 ? 1.0f / sqrtf(l) : 0;
+        o[0] = a * l; o[1] = b * l; o[2] = c * l;
+    }
+
     void load_vertices(uint32_t addr, int n, int v0) {
         update_mvp();
-        const Mtx& M = mv[mvtop];
+        if ((geom & GM_LIGHTING) && lights_dirty) {
+            for (int l = 0; l < numlights; l++) { model_dir(lights[l].dx, lights[l].dy, lights[l].dz, ldir[l]); for (float& f : ldir[l]) f *= 1.0f / 127.0f; }
+            for (int l = 0; l < 2; l++) { model_dir(lookat[l][0], lookat[l][1], lookat[l][2], lookm[l]); for (float& f : lookm[l]) f *= 1.0f / 127.0f; }
+            lights_dirty = false;
+        }
+        const float fy = vp_flipy, ks = tex_sc * (1.0f / 32.0f), kt = tex_tc * (1.0f / 32.0f);
+        const uint32_t base = phys(addr);
+#if defined(__ARM_NEON)
+        const float flip[4] = { 1, fy, 1, 1 }; const float32x4_t F = vld1q_f32(flip);
+        const float32x4_t R0 = vmulq_f32(vld1q_f32(mvp.m[0]), F), R1 = vmulq_f32(vld1q_f32(mvp.m[1]), F), R2 = vmulq_f32(vld1q_f32(mvp.m[2]), F), R3 = vmulq_f32(vld1q_f32(mvp.m[3]), F);
+#endif
         for (int i = 0; i < n; i++) {
-            uint32_t p = phys(addr) + i * 16;
+            const uint32_t p = base + i * 16;
+            const uint32_t w0 = rd32(p), w1 = rd32(p + 4), w2 = rd32(p + 8), w3 = rd32(p + 12);
             Vtx& v = vtx[(v0 + i) & 63];
-            float x = rd16s(p), y = rd16s(p + 2), z = rd16s(p + 4);
+            v.gi = -1;
+            const float x = (float)(int16_t)(w0 >> 16), y = (float)(int16_t)w0, z = (float)(int16_t)(w1 >> 16);
+#if defined(__ARM_NEON)
+            vst1q_f32(&v.x, vmlaq_n_f32(vmlaq_n_f32(vmlaq_n_f32(R3, R0, x), R1, y), R2, z));
+#else
             v.x = x * mvp.m[0][0] + y * mvp.m[1][0] + z * mvp.m[2][0] + mvp.m[3][0];
-            v.y = x * mvp.m[0][1] + y * mvp.m[1][1] + z * mvp.m[2][1] + mvp.m[3][1];
+            v.y = (x * mvp.m[0][1] + y * mvp.m[1][1] + z * mvp.m[2][1] + mvp.m[3][1]) * fy;
             v.z = x * mvp.m[0][2] + y * mvp.m[1][2] + z * mvp.m[2][2] + mvp.m[3][2];
             v.w = x * mvp.m[0][3] + y * mvp.m[1][3] + z * mvp.m[2][3] + mvp.m[3][3];
-            v.s = rd16s(p + 8) * (1.0f / 32.0f) * tex_sc;
-            v.t = rd16s(p + 10) * (1.0f / 32.0f) * tex_tc;
-            uint8_t c0 = rd8(p + 12), c1 = rd8(p + 13), c2 = rd8(p + 14), c3 = rd8(p + 15);
+#endif
+            v.out = (uint8_t)((v.x < -v.w) | (v.x > v.w) << 1 | (v.y < -v.w) << 2 | (v.y > v.w) << 3 | (v.z < -v.w) << 4 | (v.z > v.w) << 5 | (v.w <= 0) << 6);
+            v.s = (float)(int16_t)(w2 >> 16) * ks;
+            v.t = (float)(int16_t)w2 * kt;
             if (geom & GM_LIGHTING) {
-                if (i == 0 && g_dbg_lights) { static int q; if (q++ < 24) { arm_log("LIGHTS n=%d amb %.2f %.2f %.2f", numlights, lights[numlights].r, lights[numlights].g, lights[numlights].b); for (int l = 0; l < numlights; l++) arm_log(" | c %.2f %.2f %.2f d %.2f %.2f %.2f", lights[l].r, lights[l].g, lights[l].b, lights[l].dx, lights[l].dy, lights[l].dz); arm_log("  n0=%d,%d,%d\n", (int8_t)c0, (int8_t)c1, (int8_t)c2); } }
-                float nx = (int8_t)c0, ny = (int8_t)c1, nz = (int8_t)c2;
-                float tx = nx * M.m[0][0] + ny * M.m[1][0] + nz * M.m[2][0];
-                float ty = nx * M.m[0][1] + ny * M.m[1][1] + nz * M.m[2][1];
-                float tz = nx * M.m[0][2] + ny * M.m[1][2] + nz * M.m[2][2];
-                float len = sqrtf(tx * tx + ty * ty + tz * tz);
-                if (len > 0) { tx /= len; ty /= len; tz /= len; }
+                const float nx = (float)(int8_t)(w3 >> 24), ny = (float)(int8_t)(w3 >> 16), nz = (float)(int8_t)(w3 >> 8);
                 float r = lights[numlights].r, g = lights[numlights].g, b = lights[numlights].b;
                 for (int l = 0; l < numlights; l++) {
-                    float d = tx * lights[l].dx + ty * lights[l].dy + tz * lights[l].dz;
+                    const float d = nx * ldir[l][0] + ny * ldir[l][1] + nz * ldir[l][2];
                     if (d > 0) { r += lights[l].r * d; g += lights[l].g * d; b += lights[l].b * d; }
                 }
-                v.r = r > 1 ? 1 : r; v.g = g > 1 ? 1 : g; v.b = b > 1 ? 1 : b; v.a = c3 / 255.0f;
+                v.c[0] = r >= 1 ? 255 : (uint8_t)(r * 255.0f + 0.5f); v.c[1] = g >= 1 ? 255 : (uint8_t)(g * 255.0f + 0.5f); v.c[2] = b >= 1 ? 255 : (uint8_t)(b * 255.0f + 0.5f);
                 if (geom & GM_TEXTURE_GEN) {
                     // reflection: the normal against the camera's right/up vectors, 0..1 over 1024 texels before the texture scale
-                    float ds = tx * lookat[0][0] + ty * lookat[0][1] + tz * lookat[0][2], dt = tx * lookat[1][0] + ty * lookat[1][1] + tz * lookat[1][2];
+                    float ds = nx * lookm[0][0] + ny * lookm[0][1] + nz * lookm[0][2], dt = nx * lookm[1][0] + ny * lookm[1][1] + nz * lookm[1][2];
                     ds = ds < -1 ? -1 : ds > 1 ? 1 : ds; dt = dt < -1 ? -1 : dt > 1 ? 1 : dt;
                     if (geom & GM_TEXTURE_GEN_LINEAR) { ds = acosf(-ds) * 0.31830989f; dt = acosf(-dt) * 0.31830989f; }
                     else { ds = ds * 0.5f + 0.5f; dt = dt * 0.5f + 0.5f; }
                     v.s = ds * 1024.0f * tex_sc; v.t = dt * 1024.0f * tex_tc;
                 }
-            } else {
-                v.r = c0 / 255.0f; v.g = c1 / 255.0f; v.b = c2 / 255.0f; v.a = c3 / 255.0f;
-            }
+            } else { v.c[0] = (uint8_t)(w3 >> 24); v.c[1] = (uint8_t)(w3 >> 16); v.c[2] = (uint8_t)(w3 >> 8); }
+            v.c[3] = (uint8_t)w3;
             if (geom & GM_FOG) {
-                float zn = v.w != 0 ? v.z / v.w : 0;
-                float f = zn * fog_fm + fog_fo;
-                v.a = f < 0 ? 0 : (f > 255 ? 1.0f : f / 255.0f);
+                float f = (v.w != 0 ? v.z / v.w : 0) * fog_fm + fog_fo;
+                v.c[3] = f <= 0 ? 0 : f >= 255 ? 255 : (uint8_t)(f + 0.5f);
             }
         }
     }
 
+    inline uint16_t put_vertex(Vtx& v) {
+        if (v.gi < 0) { v.gi = (int32_t)verts.size(); verts.push_back(GlVertex{ v.x, v.y, v.z, v.w, v.s, v.t, { v.c[0], v.c[1], v.c[2], v.c[3] } }); }
+        return (uint16_t)v.gi;
+    }
+
     void tri(int i0, int i1, int i2) {
-        Vtx* a = &vtx[i0 & 63]; Vtx* b = &vtx[i1 & 63]; Vtx* c = &vtx[i2 & 63];
-        if (a->w > 0 && b->w > 0 && c->w > 0 && (geom & (GM_CULL_FRONT | GM_CULL_BACK))) {
-            float ax = a->x / a->w, ay = a->y / a->w, bx = b->x / b->w, by = b->y / b->w, cx = c->x / c->w, cy = c->y / c->w;
-            float area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
-            if (vp_flipy < 0) area = -area;
+        Vtx &a = vtx[i0 & 63], &b = vtx[i1 & 63], &c = vtx[i2 & 63];
+        if (a.out & b.out & c.out) return;                          // all three beyond the same edge of the view
+        if ((geom & (GM_CULL_FRONT | GM_CULL_BACK))) {
+            // twice the screen area times the three w; the sign also holds for triangles that reach behind the camera
+            float area = a.x * (b.y * c.w - c.y * b.w) + b.x * (c.y * a.w - a.y * c.w) + c.x * (a.y * b.w - b.y * a.w);
             if (area == 0) return;
             if ((geom & GM_CULL_BACK) && area < 0) return;
             if ((geom & GM_CULL_FRONT) && area > 0) return;
         }
-        bool smooth = (geom & GM_SHADING_SMOOTH) != 0;
-        auto mk = [&](const Vtx* v, const Vtx* flat) {
-            GlVertex g;
-            g.x = v->x; g.y = v->y * vp_flipy; g.z = v->z; g.w = v->w;
-            const Vtx* cv = smooth ? v : flat;
-            g.r = cv->r; g.g = cv->g; g.b = cv->b; g.a = cv->a;
-            g.s = v->s; g.t = v->t;
-            return g;
-        };
-        emit(mk(a, a), mk(b, a), mk(c, a), false);
+        if (!begin_prim(false, tex_tile)) return;
+        uint16_t k[3];
+        if ((geom & GM_SHADING_SMOOTH) || !(memcmp(a.c, b.c, 4) | memcmp(a.c, c.c, 4))) { k[0] = put_vertex(a); k[1] = put_vertex(b); k[2] = put_vertex(c); }
+        else {      // flat: all three take the first one's colour, so they cannot share vertices with neighbours
+            const Vtx* q[3] = { &a, &b, &c };
+            for (int i = 0; i < 3; i++) { k[i] = (uint16_t)verts.size(); verts.push_back(GlVertex{ q[i]->x, q[i]->y, q[i]->z, q[i]->w, q[i]->s, q[i]->t, { a.c[0], a.c[1], a.c[2], a.c[3] } }); }
+        }
+        idx.insert(idx.end(), k, k + 3);
+        cmds.back().count += 3;
     }
 
-    void rect_verts(float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1) {
-        // pixels (N64, 320x240) to clip space
-        auto nx = [](float x) { return x / 160.0f - 1.0f; };
-        auto ny = [](float y) { return 1.0f - y / 120.0f; };
-        GlVertex v[4];
-        float X0 = nx(x0), X1 = nx(x1), Y0 = ny(y0), Y1 = ny(y1);
-        v[0] = { X0, Y0, 0, 1, 1, 1, 1, 1, s0, t0 };
-        v[1] = { X1, Y0, 0, 1, 1, 1, 1, 1, s1, t0 };
-        v[2] = { X0, Y1, 0, 1, 1, 1, 1, 1, s0, t1 };
-        v[3] = { X1, Y1, 0, 1, 1, 1, 1, 1, s1, t1 };
-        emit(v[0], v[1], v[2], true);
-        emit(v[1], v[3], v[2], true);
+    void rect_verts(float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1, int tile, bool flip) {
+        if (!begin_prim(true, tile)) return;
+        const float X0 = x0 / 160.0f - 1.0f, X1 = x1 / 160.0f - 1.0f, Y0 = 1.0f - y0 / 120.0f, Y1 = 1.0f - y1 / 120.0f;
+        float Z = (omL & 4) ? (float)primz / 16352.0f - 1.0f : 0.0f; if (Z > 1) Z = 1;      // screen depth 0..0x7FE0
+        const uint16_t k = (uint16_t)verts.size();
+        verts.push_back(GlVertex{ X0, Y0, Z, 1, s0, t0, { 255, 255, 255, 255 } });
+        verts.push_back(GlVertex{ X1, Y0, Z, 1, flip ? s0 : s1, flip ? t1 : t0, { 255, 255, 255, 255 } });      // flipped: s runs down the screen, t across
+        verts.push_back(GlVertex{ X0, Y1, Z, 1, flip ? s1 : s0, flip ? t0 : t1, { 255, 255, 255, 255 } });
+        verts.push_back(GlVertex{ X1, Y1, Z, 1, s1, t1, { 255, 255, 255, 255 } });
+        const uint16_t q[6] = { k, (uint16_t)(k + 1), (uint16_t)(k + 2), (uint16_t)(k + 1), (uint16_t)(k + 3), (uint16_t)(k + 2) };
+        idx.insert(idx.end(), q, q + 6);
+        cmds.back().count += 6;
     }
 
     // ------------------------------------------------------------------ the command loop
@@ -789,7 +896,7 @@ private:
             if (g_dbg_cmds) arm_log("cmd %06X: %08X %08X\n", p, w0, w1);
             switch (op) {
             case G_NOOP: case G_SPNOOP: case G_CULLDL: case G_RDPLOADSYNC: case G_RDPPIPESYNC: case G_RDPTILESYNC:
-            case G_RDPFULLSYNC: case G_LOAD_UCODE: case G_SETKEYGB: case G_SETKEYR: case G_SETCONVERT: case G_SETPRIMDEPTH:
+            case G_RDPFULLSYNC: case G_LOAD_UCODE: case G_SETKEYGB: case G_SETKEYR: case G_SETCONVERT:
             case G_BRANCH_Z: case G_RDPHALF_1: case G_RDPHALF_2: case G_LINE3D:
                 break;
             case G_ENDDL: return;
@@ -805,8 +912,8 @@ private:
                 break; }
             case G_MODIFYVTX: {
                 int idx = ((w0 >> 1) & 0x7FFF); int where = (w0 >> 16) & 0xFF;
-                if (where == 0x10) { vtx[idx & 63].r = ((w1 >> 24) & 255) / 255.f; vtx[idx & 63].g = ((w1 >> 16) & 255) / 255.f; vtx[idx & 63].b = ((w1 >> 8) & 255) / 255.f; vtx[idx & 63].a = (w1 & 255) / 255.f; }
-                else if (where == 0x14) { vtx[idx & 63].s = (int16_t)(w1 >> 16) / 32.0f * tex_sc; vtx[idx & 63].t = (int16_t)w1 / 32.0f * tex_tc; }
+                if (where == 0x10) { Vtx& v = vtx[idx & 63]; v.gi = -1; v.c[0] = w1 >> 24; v.c[1] = w1 >> 16; v.c[2] = w1 >> 8; v.c[3] = w1; }
+                else if (where == 0x14) { vtx[idx & 63].gi = -1; vtx[idx & 63].s = (int16_t)(w1 >> 16) / 32.0f * tex_sc; vtx[idx & 63].t = (int16_t)w1 / 32.0f * tex_tc; }
                 break; }
             case G_TRI1:
                 tri(((w0 >> 16) & 0xFF) >> 1, ((w0 >> 8) & 0xFF) >> 1, (w0 & 0xFF) >> 1);
@@ -823,19 +930,19 @@ private:
                     int32_t iv = rd16s(a + i * 2); uint16_t fv = rd16(a + 32 + i * 2);
                     m.m[i >> 2][i & 3] = (float)iv + fv / 65536.0f;
                 }
-                touch();
                 if (prm & 4) {
                     proj = (prm & 2) ? m : mtx_mul(m, proj);
                 } else {
                     if ((prm & 1) && mvtop < 30) { mv[mvtop + 1] = mv[mvtop]; mvtop++; }
                     mv[mvtop] = (prm & 2) ? m : mtx_mul(m, mv[mvtop]);
+                    lights_dirty = true;
                 }
                 mvp_dirty = true;
                 break; }
             case G_POPMTX: {
                 int n = (w1 >> 6); if (n < 1) n = 1;
                 mvtop -= n; if (mvtop < 0) mvtop = 0;
-                mvp_dirty = true;
+                mvp_dirty = lights_dirty = true;
                 break; }
             case G_GEOMETRYMODE: touch(); geom = (geom & w0) | w1; break;
             case G_MOVEWORD: {
@@ -843,7 +950,6 @@ private:
                 if (idx == 0) {
                     // gSPInsertMatrix: overwrites two 16-bit halves of the combined matrix (0x00..0x1F integer parts, 0x20..0x3F fractions).
                     // Camera-facing objects (fireballs, effects, items) replace the rotation part this way after gSPMvpRecalc.
-                    touch();
                     update_mvp();
                     if (!mvp_fix_valid) { for (int i = 0; i < 16; i++) mvp_fix[i] = (int32_t)(int64_t)(mvp.m[i >> 2][i & 3] * 65536.0f); mvp_fix_valid = true; }
                     int e = (off & 0x1F) >> 1;
@@ -853,7 +959,7 @@ private:
                         mvp_fix[i] = (int32_t)c; mvp.m[i >> 2][i & 3] = (float)(int32_t)c / 65536.0f;
                     }
                 }
-                else if (idx == 2) { numlights = (w1 & 0xFFFF) / 24; if (numlights > 7) numlights = 7; }
+                else if (idx == 2) { numlights = (w1 & 0xFFFF) / 24; if (numlights > 7) numlights = 7; lights_dirty = true; }
                 else if (idx == 10) {
                     /* G_MW_LIGHTCOL: new colour for light slot off/24 (offset 0 is the first light, offset 24*numlights the ambient) */
                     int slot = off / 24;
@@ -876,14 +982,14 @@ private:
                     if (g_dbg_lights) { static int q; if (q++ < 30) arm_log("MOVEMEM light w0=%08x ofs=%u slot=%d rgb %d %d %d dir %d %d %d\n", w0, ofs, slot, rd8(a), rd8(a+1), rd8(a+2), (int8_t)rd8(a+8), (int8_t)rd8(a+9), (int8_t)rd8(a+10)); }
                     if (slot < 2) {      // gSPLookAt
                         float x = (int8_t)rd8(a + 8), y = (int8_t)rd8(a + 9), z = (int8_t)rd8(a + 10), l = sqrtf(x * x + y * y + z * z);
-                        if (l > 0) { lookat[slot][0] = x / l; lookat[slot][1] = y / l; lookat[slot][2] = z / l; }
+                        if (l > 0) { lookat[slot][0] = x / l; lookat[slot][1] = y / l; lookat[slot][2] = z / l; lights_dirty = true; }
                     }
                     if (slot >= 2 && slot - 2 < 9) {
                         Light& L = lights[slot - 2];
                         L.r = rd8(a) / 255.f; L.g = rd8(a + 1) / 255.f; L.b = rd8(a + 2) / 255.f;
                         float dx = (int8_t)rd8(a + 8), dy = (int8_t)rd8(a + 9), dz = (int8_t)rd8(a + 10);
                         float len = sqrtf(dx * dx + dy * dy + dz * dz); if (len > 0) { dx /= len; dy /= len; dz /= len; }
-                        L.dx = dx; L.dy = dy; L.dz = dz;
+                        L.dx = dx; L.dy = dy; L.dz = dz; lights_dirty = true;
                     }
                 }
                 break; }
@@ -913,8 +1019,9 @@ private:
                 fillc[0] = ((c >> 11) & 31) / 31.0f; fillc[1] = ((c >> 6) & 31) / 31.0f; fillc[2] = ((c >> 1) & 31) / 31.0f; fillc[3] = 1;
                 break; }
             case G_SETSCISSOR: touch(); sc_ulx = (w0 >> 12) & 0xFFF; sc_uly = w0 & 0xFFF; sc_lrx = (w1 >> 12) & 0xFFF; sc_lry = w1 & 0xFFF; break;
+            case G_SETPRIMDEPTH: primz = (int16_t)(w1 >> 16); break;
+            case G_SETZIMG: touch(); zimg = w1; break;
             case G_SETTIMG: timg.fmt = (w0 >> 21) & 7; timg.siz = (w0 >> 19) & 3; timg.width = (w0 & 0xFFF) + 1; timg.addr = w1; break;
-            case G_SETZIMG: zimg = w1; break;
             case G_SETCIMG: touch(); cimg = w1; break;
             case G_SETTILE: {
                 touch();
@@ -935,7 +1042,9 @@ private:
                 int bits = 4 << timg.siz;
                 uint32_t texel0 = (uint32_t)ult * timg.width + uls;
                 Load& l = loads[t.tmem & 511];
-                l.src = phys(timg.addr) + (texel0 * bits) / 8; l.stride = 0; l.valid = true; l.block = true; l.dxt = w1 & 0xFFF;
+                l.src = phys(timg.addr) + (texel0 * bits) / 8; l.stride = 0; l.valid = true; l.block = true; l.dxt = w1 & 0xFFF; l.word0 = 0; l.line = 0;
+                uint32_t texels = ((w1 >> 12) & 0xFFF) - uls + 1;
+                own(t.tmem, timg.siz == SIZ_32 ? texels / 4 : (texels * bits + 63) / 64);
                 break; }
             case G_LOADTILE: {
                 touch();
@@ -944,7 +1053,8 @@ private:
                 int bits = 4 << timg.siz;
                 Load& l = loads[t.tmem & 511];
                 l.src = phys(timg.addr) + ((uint32_t)ult * timg.width + uls) * bits / 8;
-                l.stride = (uint32_t)timg.width * bits / 8; l.valid = true; l.block = false;
+                l.stride = (uint32_t)timg.width * bits / 8; l.valid = true; l.block = false; l.dxt = 0; l.word0 = 0; l.line = t.line;
+                own(t.tmem, (uint32_t)t.line * ((((w1 & 0xFFF) >> 2) - ult + 1) & 1023));
                 break; }
             case G_LOADTLUT: {
                 touch();
@@ -953,14 +1063,19 @@ private:
                 int base = ((int)t.tmem - 256) & 255;
                 uint32_t a = phys(timg.addr);
                 for (int i = 0; i < count && base + i < 256; i++) tlut[base + i] = rd16(a + i * 2);
+                for (int k = base >> 4; k < 16 && k <= (base + count - 1) >> 4; k++) {
+                    const uint32_t* q = (const uint32_t*)&tlut[k * 16]; uint32_t h = 2166136261u;
+                    for (int i = 0; i < 8; i++) { h = (h ^ q[i]) * 0x9E3779B1u; h ^= h >> 15; }
+                    pal_hash[k] = h;
+                }
                 break; }
             case G_FILLRECT: {
                 int x1 = (w0 >> 12) & 0xFFF, y1 = w0 & 0xFFF, x0 = (w1 >> 12) & 0xFFF, y0 = w1 & 0xFFF;
                 uint32_t cyc = (omH >> 20) & 3;
-                if (phys(cimg) == phys(zimg) && zimg) { touch(); glEnable(GL_SCISSOR_TEST); glDepthMask(GL_TRUE); glClearDepthf(1.0f); glClear(GL_DEPTH_BUFFER_BIT); break; }
+if (zimg && phys(cimg) == phys(zimg)) { clear_depth(std::max(sc_ulx, x0), std::max(sc_uly, y0), std::min(sc_lrx, x1 + 4), std::min(sc_lry, y1 + 4)); break; }
                 float fx1 = x1 * 0.25f, fy1 = y1 * 0.25f;
                 if (cyc >= CYC_COPY) { fx1 += 1.0f; fy1 += 1.0f; }
-                rect_verts(x0 * 0.25f, y0 * 0.25f, fx1, fy1, 0, 0, 0, 0);
+                rect_verts(x0 * 0.25f, y0 * 0.25f, fx1, fy1, 0, 0, 0, 0, tex_tile, false);
                 break; }
             case G_TEXRECT: case G_TEXRECTFLIP: {
                 uint32_t h1w = rd32(p + 8 + 4), h2w = rd32(p + 16 + 4);
@@ -972,14 +1087,9 @@ private:
                 uint32_t cyc = (omH >> 20) & 3;
                 if (cyc >= CYC_COPY) { x1 += 1.0f; y1 += 1.0f; dsdx *= 0.25f; }
                 if (g_dbg) arm_log("texrect tile%d (%.2f,%.2f)-(%.2f,%.2f) st=(%.2f,%.2f) dsdx=%.4f dtdy=%.4f cyc=%u\n", tile, x0, y0, x1, y1, s, t, dsdx, dtdy, cyc);
-                int save = tex_tile; tex_tile = tile;
                 float w = x1 - x0, h = y1 - y0;
-                float s1 = s + dsdx * w, t1 = t + dtdy * h;
-                if (op == G_TEXRECTFLIP) { float a = dsdx; (void)a; rect_verts(x0, y0, x1, y1, s, t, s + dtdy * h, t + dsdx * w); }
-                else rect_verts(x0, y0, x1, y1, s, t, s1, t1);
-                // the texture is chosen at flush: keep the tile of this rect
-                flush();
-                tex_tile = save;
+                if (op == G_TEXRECTFLIP) rect_verts(x0, y0, x1, y1, s, t, s + dsdx * h, t + dtdy * w, tile, true);
+                else rect_verts(x0, y0, x1, y1, s, t, s + dsdx * w, t + dtdy * h, tile, false);
                 break; }
             default:
                 break;
@@ -992,36 +1102,35 @@ private:
     }
 
     // ------------------------------------------------------------------ presentation
-    void present(bool blank) {
-        flush();
+    void present(GLuint tex) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
         glViewport(0, 0, winw, winh);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
-        if (!blank) {
+        if (tex) {
             // 4:3 picture, letterboxed
             float aw = (float)winw, ah = (float)winh, w = aw, h = aw * 3.0f / 4.0f;
             if (h > ah) { h = ah; w = ah * 4.0f / 3.0f; }
             float x0 = (aw - w) * 0.5f, y0 = (ah - h) * 0.5f;
             float X0 = x0 / aw * 2 - 1, X1 = (x0 + w) / aw * 2 - 1, Y0 = y0 / ah * 2 - 1, Y1 = (y0 + h) / ah * 2 - 1;
-            GlVertex v[4] = { { X0, Y0, 0, 1, 1, 1, 1, 1, 0, 0 }, { X1, Y0, 0, 1, 1, 1, 1, 1, 1, 0 }, { X0, Y1, 0, 1, 1, 1, 1, 1, 0, 1 }, { X1, Y1, 0, 1, 1, 1, 1, 1, 1, 1 } };
-            GlVertex q[6] = { v[0], v[1], v[2], v[1], v[3], v[2] };
+            const uint8_t W = 255;
+            GlVertex q[4] = { { X0, Y0, 0, 1, 0, 0, { W, W, W, W } }, { X1, Y0, 0, 1, 1, 0, { W, W, W, W } }, { X0, Y1, 0, 1, 0, 1, { W, W, W, W } }, { X1, Y1, 0, 1, 1, 1, { W, W, W, W } } };
             glUseProgram(present_prog);
-            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, fbo_tex); glUniform1i(present_loc_tex, 0);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tex); glUniform1i(present_loc_tex, 0);
             glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
             glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &q[0].x);
-            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &q[0].r);
+            glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVertex), &q[0].c);
             glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &q[0].s);
-            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
         arm_window_swap();
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     }
 };
 
 }  // namespace
 
+uint32_t gfxtest_last_target() { return gfxtest_target_; }
 std::unique_ptr<RendererContext> make_gles_renderer(uint8_t* rdram, WindowHandle) {
     auto r = std::make_unique<GlesRenderer>(rdram);
     if (!r->valid()) return nullptr;

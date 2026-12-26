@@ -264,12 +264,11 @@ void vi_thread_func() {
             events_context.action_queue.enqueue(DummyWorkloadAction{events_context.vi.get_next_state()->framebuffer});
         }
 
-        // Queue a screen update for the graphics thread with the current VI register state.
-        // Doing this before the VI update is equivalent to updating the screen after the previous frame's scanout finished.
-        events_context.action_queue.enqueue(ScreenUpdateAction{ events_context.vi.regs });
-
         // Update VI registers and swap VI modes.
         events_context.vi.update_vi();
+
+        // Show the frame buffer the game just switched to (the renderer ignores this if it is on screen already).
+        events_context.action_queue.enqueue(ScreenUpdateAction{ events_context.vi.regs });
 
         // If the game has started, handle sending VI and AI events.
         if (ultramodern::is_game_started()) {
@@ -405,23 +404,20 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
     while (!exited) {
         // Try to pull an action from the queue
         Action action;
-        if (events_context.action_queue.wait_dequeue_timed(action, 1ms)) {
+        if (events_context.action_queue.wait_dequeue_timed(action, 50ms)) {
             // Determine the action type and act on it
             if (const auto* task_action = std::get_if<SpTaskAction>(&action)) {
                 if (ev_trace() && (ev_seq < 150 || g_trace_late)) arm_log("EV #%d gfx thread got SpTaskAction\n", ++ev_seq);
-                // Tell the game that the RSP completed instantly. This will allow it to queue other task types, but it won't
-                // start another graphics task until the RDP is also complete. Games usually preserve the RSP inputs until the RDP
-                // is finished as well, so sending this early shouldn't be an issue in most cases.
-                // If this causes issues then the logic can be replaced with responding to yield requests.
-                sp_complete();
                 ultramodern::measure_input_latency();
 
                 PTR(u64) displaylist = task_action->task.t.data_ptr;
                 ultramodern::extensions::on_displaylist_submitted(displaylist);
 
-                [[maybe_unused]] auto renderer_start = std::chrono::high_resolution_clock::now();
+                // The game changes viewports and the like for the next frame as soon as the RSP is done, so that is only reported once the
+                // whole list has been read (reporting it up front made pictures in the demos jump). The audio task runs next, in parallel with the drawing.
                 renderer_context->send_dl(&task_action->task);
-                [[maybe_unused]] auto renderer_end = std::chrono::high_resolution_clock::now();
+                sp_complete();
+                renderer_context->finish_dl();
 
                 dp_complete();
                 // TODO hook the parsed event up to the actual parsing point when a callback is added to RT64.

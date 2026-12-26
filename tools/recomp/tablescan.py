@@ -29,7 +29,10 @@ for i, n, r, a, s in secs:
 OKFP = 0
 def iscode(a):
     k = (a - ra) // 4; far = k; n = 0
-    if ws[k] == 0: return False
+    if ws[k] == 0:      # a few hooks start with nops: accept them when a frame set-up follows
+        while k < len(ws) and ws[k] == 0 and k - far < 4: k += 1
+        if k >= len(ws) or ws[k] >> 16 != 0x27BD or not ws[k] & 0x8000: return False
+        far = k
     while n < 1500 and k < len(ws):
         w = ws[k]; ins = I(w); n += 1; op = w >> 26; m = ins.uniqueId.name
         if not ins.isValid() or 'INVALID' in m: return False

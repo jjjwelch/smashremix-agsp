@@ -85,6 +85,8 @@ def main():
 
     # jal/j from the vanilla code (everything below the block) and from the block
     toml_txt = open(a.toml).read()
+    # the tail of ftDonkeyThrowFWaitProcInterrupt carries a libultra name in the vanilla list; the runtime would replace it and the frame never popped
+    toml_txt = toml_txt.replace('{ name = "osVoiceControlGain", vram = 0x8014D46C,', '{ name = "func_8014D46C", vram = 0x8014D46C,')
     for m in re.finditer(r'\[\[section\]\]\s*name = "([^"]+)"\s*rom = (0x[0-9A-Fa-f]+)\s*vram = (0x[0-9A-Fa-f]+)\s*size = (0x[0-9A-Fa-f]+)', toml_txt):
         if m.group(1) == 'remix':
             continue
@@ -127,7 +129,7 @@ def main():
             continue
         visited = set()
         work = [st]
-        ok = W(st) != 0
+        ok = W(st) != 0 or st in extra
         nops = 0
         calls = []
         while work and ok:

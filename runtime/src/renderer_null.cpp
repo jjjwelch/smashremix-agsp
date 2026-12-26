@@ -22,7 +22,8 @@ public:
         static int rms = getenv("REMIX_RACE") ? atoi(getenv("REMIX_RACE")) : 0; if (rms) race(t, rms);
         // REMIX_DUMP=n[,n..]: write RDRAM and the display list address at those display lists (for the off-line renderer test)
         const char* d = getenv("REMIX_DUMP");
-        if (d) for (const char* q = d; *q; ) { char* e; long n = strtol(q, &e, 10); if (e == q) break; if ((uint32_t)n == dls) {
+        if (d) for (const char* q = d; *q; ) { char* e; long n = strtol(q, &e, 10), n2 = n, st = 1; if (e == q) break; if (*e == '-') n2 = strtol(e + 1, &e, 10); if (*e == '/') st = strtol(e + 1, &e, 10);      // n, n-m or n-m/step
+            if ((long)dls >= n && (long)dls <= n2 && ((long)dls - n) % st == 0) { n = dls;
             char fn[64]; snprintf(fn, sizeof fn, "dump_%ld.bin", n); FILE* f = fopen(fn, "wb");
             if (f) { uint32_t a = (uint32_t)t->t.data_ptr; fwrite(&a, 4, 1, f); fwrite(rdram, 1, 16 << 20, f); fclose(f); arm_log("dumped %s dl=%08x\n", fn, a); } }
             q = *e ? e + 1 : e; }
