@@ -30,7 +30,7 @@ for f in sorted(glob.glob(gen + "/funcs_*.c")): add(f, "c", os.environ.get("REMI
 HDR = max(os.path.getmtime(os.path.join(d, f)) for r in (RT + "/include", RT + "/src", RT + "/platform", NM) for d, _, fs in os.walk(r) for f in fs if f.endswith((".h", ".hpp", ".inl", ".inc")))
 def build(j):
     src, o, kind, opt = j
-    if os.path.exists(o) and os.path.getmtime(o) >= max(os.path.getmtime(src), HDR): return None
+    if os.path.exists(o) and os.path.getmtime(o) >= max(os.path.getmtime(src), HDR, os.path.getmtime(os.path.join(gen, "recomp_overlays.inl")) if src.endswith("sections.cpp") else 0): return None
     cmd = [] + ZIG + ["cc" if kind == "c" else "c++"] + TARGET + [opt, "-fno-omit-frame-pointer", "-w", *(["-DNDEBUG"] if "funcs_" in src else []), "-fno-strict-aliasing", *(["-finstrument-functions"] if (os.environ.get("REMIX_INSTR") and "funcs_" in src) else []), *(["-DREMIX_TRACE_MQ"] if os.environ.get("REMIX_TRACE_MQ") else []), *(["-DREMIX_TRACE_SCHED"] if os.environ.get("REMIX_TRACE_SCHED") else []), "-include", RT + "/include/remix_decls.h"] + INC
     if kind == "c++": cmd += ["-std=c++20", "-fexceptions"]
     else: cmd += ["-std=gnu11"]
