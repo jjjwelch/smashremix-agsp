@@ -4,8 +4,10 @@
 set -e
 R=$(cd "$(dirname "$0")/../.." && pwd); W=/tmp/recomp_remix
 export PATH=/home/claude/n64recomp/build:$PATH
+rm -f /tmp/lost_starts.txt
 for a in "$@"; do echo "$a" >> $W/extra.txt; done
 "$R/tools/recomp/iterate.sh" $W $W/symbols.vanilla.toml $R/ssb64asm.z64 /tmp/remix.sym 2>&1 | tail -1
+[ -s /tmp/lost_starts.txt ] && echo "LOST STARTS: $(tr "\n" " " < /tmp/lost_starts.txt)"
 "$R/tools/recomp/postfix.sh" $W/RecompiledFuncs > /tmp/postfix.log 2>&1
 touch $R/runtime/src/sections.cpp
 python3 $R/tools/arm/build_remix.py $W/RecompiledFuncs /tmp/rb 2>&1 | tail -1

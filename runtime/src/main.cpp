@@ -18,19 +18,41 @@ extern "C" {
 #include "renderer.h"
 #include "start.h"
 #include "librecomp/rsp.hpp"
+#include "../rsp/audio_native.h"
 #include "ultramodern/ultramodern.hpp"
 
 extern RspExitReason aspMain(uint8_t* rdram, uint32_t ucode_addr);
 
+// The sound mixer is native code (rsp/audio_native.cpp); the translated microcode only stands in if a command list holds something unknown.
+static const OSTask* g_audio_task = nullptr;
+static RspExitReason audio_task(uint8_t* rdram, uint32_t ucode) {
+    static bool old = arm_cfg_int("oldaudio", 0) != 0;
+    if (!old) {
+        const OSTask* t = g_audio_task;
+        int r = audio_native_run(rdram, t->t.ucode_data, t->t.data_ptr, t->t.data_size);
+        if (r == 0) return RspExitReason::Broke;
+        arm_log("audio: unknown command at offset %d, back to the translated microcode\n", r - 1); old = true;
+        return RspExitReason::Broke;
+    }
+    dma_rdram_to_dmem(rdram, 0, g_audio_task->t.ucode_data, 0xF80 - 1);
+    return aspMain(rdram, ucode);
+}
+
 // ---- callbacks
+static uint8_t* g_rdram = nullptr;
 static RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
+    g_audio_task = task;
     { static int n = 0; if (n++ < 40) arm_log("rsp task type %u\n", (unsigned)task->t.type); }
-    if (task->t.type == M_AUDTASK) return aspMain;
+    // REMIX_ASPDUMP="first count step": write those audio tasks with RDRAM to asp_N.bin (input for tools/asptest)
+    { static int f = -1, c = 0, st = 1, n = 0; if (f == -1) { f = 1 << 30; if (const char* e = getenv("REMIX_ASPDUMP")) sscanf(e, "%d %d %d", &f, &c, &st); }
+      if (n >= f && (n - f) / st < c && (n - f) % st == 0) { char fn[64]; snprintf(fn, sizeof fn, "asp_%05d.bin", n); if (FILE* o = fopen(fn, "wb")) { fwrite(task, sizeof(OSTask), 1, o); fwrite(g_rdram, 1, 8 << 20, o); fclose(o); } }
+      n++; }
+    if (task->t.type == M_AUDTASK) return audio_task;
     return nullptr;     // display lists never come here: ultramodern gives them to the renderer
 }
 
 static std::unique_ptr<ultramodern::renderer::RendererContext> create_ctx(uint8_t* rdram, ultramodern::renderer::WindowHandle w, bool) {
-    return make_renderer(rdram, w);
+    g_rdram = rdram; return make_renderer(rdram, w);
 }
 
 static void poll_input() { pad_poll(); arm_home_poll(); }

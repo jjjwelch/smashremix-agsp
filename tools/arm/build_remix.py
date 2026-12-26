@@ -22,7 +22,7 @@ for f in glob.glob(NM + "/ultramodern/src/*.cpp") + glob.glob(NM + "/librecomp/s
     if os.path.basename(f) in ("recomp.cpp", "heap.cpp") or "mod" in os.path.basename(f): continue
     add(f, "c++")
 for f in glob.glob(RT + "/src/*.cpp"): add(f, "c++")
-add(RT + "/rsp/aspMain.cpp", "c++", "-O2")
+add(RT + "/rsp/aspMain.cpp", "c++", "-O2"); add(RT + "/rsp/audio_native.cpp", "c++", "-O3")
 for f in glob.glob(RT + "/platform/*.c"):
     add(f, "c")
 for f in sorted(glob.glob(gen + "/funcs_*.c")): add(f, "c", "-O1")

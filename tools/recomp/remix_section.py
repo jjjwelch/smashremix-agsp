@@ -207,7 +207,7 @@ def main():
                             t = base
                             n = 0
                             while inblk(t) and n < 512 and inblk(W(t)) and valid(W(W(t))) :
-                                work.append(W(t))
+                                (work if W(t) >= st else calls).append(W(t))      # a table may name code before this function (AI.CUSTOM_COMMANDS)
                                 t += 4
                                 n += 1
                                 if t in labels and n > 0 and not labels[t].startswith(labels.get(base, '\0')[:1]):
@@ -283,6 +283,9 @@ def main():
     toml_txt = toml_txt.replace('{ name = "entry", vram = 0x80000400, size = 0x60 },',
                                 '{ name = "entry", vram = 0x80000400, size = 0x38 },\n  { name = "remix_boot_hook", vram = 0x80000438, size = 0x28 },')
     open(a.toml, 'w').write(toml_txt.rstrip('\n') + '\n\n' + '\n'.join(out))
+    have = {lo for lo, _, _ in funcs}
+    lost = ['%08X' % x for x in extra if inblk(x) and x not in have]
+    if lost: print('WARNING: requested function starts missing:', ' '.join(lost), file=sys.stderr); open('/tmp/lost_starts.txt', 'w').write('\n'.join(lost))
     print('seeds', len(seeds), 'descents ok', len(done), 'rejected', len(bad), 'functions', len(funcs),
           'code bytes', sum(e - lo for lo, e, _ in funcs))
 

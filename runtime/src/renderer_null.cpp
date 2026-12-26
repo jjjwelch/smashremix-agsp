@@ -2,6 +2,8 @@
 // renderer_null.cpp -- takes the display lists and draws nothing; for bring-up and headless runs.
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
+#include <unistd.h>
 #include "renderer.h"
 extern "C" {
 #include "arm_glue.h"
@@ -17,6 +19,7 @@ public:
     void enable_instant_present() override {}
     void send_dl(const OSTask* t) override {
         dls++;
+        static int rms = getenv("REMIX_RACE") ? atoi(getenv("REMIX_RACE")) : 0; if (rms) race(t, rms);
         // REMIX_DUMP=n[,n..]: write RDRAM and the display list address at those display lists (for the off-line renderer test)
         const char* d = getenv("REMIX_DUMP");
         if (d) for (const char* q = d; *q; ) { char* e; long n = strtol(q, &e, 10); if (e == q) break; if ((uint32_t)n == dls) {
@@ -24,6 +27,42 @@ public:
             if (f) { uint32_t a = (uint32_t)t->t.data_ptr; fwrite(&a, 4, 1, f); fwrite(rdram, 1, 16 << 20, f); fclose(f); arm_log("dumped %s dl=%08x\n", fn, a); } }
             q = *e ? e + 1 : e; }
     }
+    // REMIX_RACE=ms: hash everything the display list refers to, wait that long (as a slow GPU would take), hash again and log what the game
+    // overwrote before it was told the list is finished.
+    struct Ref { uint32_t a, n; int kind; uint32_t h; };
+    uint32_t hsh(uint32_t a, uint32_t n) const { uint32_t h = 1; a &= 0xFFFFFC; for (uint32_t i = 0; i < n && a + i < 0xFFFFFC; i += 4) h = (h ^ *(const uint32_t*)(rdram + a + i)) * 16777619u; return h; }
+    void walk(uint32_t a, uint32_t* seg, std::vector<Ref>& R, int depth, uint32_t& timg, uint32_t& tw) {
+        auto ph = [&](uint32_t x) { return (seg[(x >> 24) & 15] + (x & 0xFFFFFF)) & 0xFFFFFF; };
+        uint32_t p = ph(a), st = p;
+        for (int g = 0; g < 60000; g++, p += 8) {
+            uint32_t w0 = *(uint32_t*)(rdram + (p & 0xFFFFFC)), w1 = *(uint32_t*)(rdram + ((p + 4) & 0xFFFFFC));
+            switch (w0 >> 24) {
+            case 0xDF: R.push_back({st, p + 8 - st, 0, 0}); return;
+            case 0xDE: if ((w0 >> 16) & 255) { R.push_back({st, p + 8 - st, 0, 0}); p = ph(w1) - 8; st = p + 8; } else if (depth < 12) walk(w1, seg, R, depth + 1, timg, tw); break;
+            case 0x01: R.push_back({ph(w1), ((w0 >> 12) & 255) * 16, 1, 0}); break;
+            case 0xDA: R.push_back({ph(w1), 64, 2, 0}); break;
+            case 0xDC: R.push_back({ph(w1), 16, 3, 0}); break;
+            case 0xDB: if (((w0 >> 16) & 255) == 6) seg[((w0 & 0xFFFF) >> 2) & 15] = w1 & 0xFFFFFF; break;
+            case 0xFD: timg = ph(w1); tw = (((w0 & 0xFFF) + 1) * (4 << ((w0 >> 19) & 3))) / 8; break;
+            case 0xF3: R.push_back({timg, (((w1 >> 12) & 0xFFF) + 1) * 2, 4, 0}); break;
+            case 0xF4: R.push_back({timg + (((w0 & 0xFFF) >> 2) * tw), ((((w1 & 0xFFF) - (w0 & 0xFFF)) >> 2) + 1) * tw, 4, 0}); break;
+            case 0xF0: R.push_back({timg, (((w1 >> 14) & 0x3FF) + 1) * 2, 5, 0}); break;
+            case 0xE4: case 0xE5: p += 16; break;
+            }
+        }
+    }
+    void race(const OSTask* t, int ms) {
+        static const char* nm[] = {"commands", "vertices", "matrix", "light/view", "texture", "palette"};
+        uint32_t seg[16] = {0}, ti = 0, tw = 0; std::vector<Ref> R; walk((uint32_t)t->t.data_ptr, seg, R, 0, ti, tw);
+        for (auto& r : R) r.h = hsh(r.a, r.n);
+        usleep(ms * 1000);
+        int bad[6] = {0}; uint32_t first[6] = {0};
+        for (auto& r : R) if (hsh(r.a, r.n) != r.h) { if (!bad[r.kind]++) first[r.kind] = r.a; }
+        int tot = 0; for (int k = 0; k < 6; k++) tot += bad[k];
+        race_frames++; if (tot) { race_bad++; if (race_bad < 60) { arm_log("RACE dl %u:", dls); for (int k = 0; k < 6; k++) if (bad[k]) arm_log(" %d %s (first %06x)", bad[k], nm[k], first[k]); arm_log("\n"); } }
+        if (race_frames % 500 == 0) arm_log("RACE summary: %d of %d display lists overwritten while in use\n", race_bad, race_frames);
+    }
+    int race_frames = 0, race_bad = 0;
     void send_dummy_workload(uint32_t) override {}
     void update_screen() override {
         g_pres_n++;

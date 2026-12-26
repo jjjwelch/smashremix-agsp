@@ -45,8 +45,7 @@ bool recomp::rsp::run_task(uint8_t* rdram, const OSTask* task) {
     // Load the OSTask into DMEM
     memcpy(&dmem[0xFC0], task, sizeof(OSTask));
 
-    // Load the ucode data into DMEM
-    dma_rdram_to_dmem(rdram, 0x0000, task->t.ucode_data, 0xF80 - 1);
+    // The ucode data is loaded by the callee when it needs it (the native mixer does not)
 
     // Run the ucode
     RspExitReason exit_reason = ucode_func(rdram, task->t.ucode);
