@@ -132,7 +132,8 @@ private:
     // -- rdp / rsp state
     uint32_t seg[16];
     Mtx mv[32]; int mvtop = 0; Mtx proj;
-    Mtx mvp; bool mvp_dirty = true;
+    float lookat[2][3] = {{1, 0, 0}, {0, 1, 0}};
+    Mtx mvp; bool mvp_dirty = true; int32_t mvp_fix[16]; bool mvp_fix_valid = false;
     uint32_t geom = 0;
     uint32_t omH = 0, omL = 0;
     uint32_t cw0 = 0, cw1 = 0;
@@ -691,7 +692,7 @@ private:
     }
 
     // ------------------------------------------------------------------ geometry
-    void update_mvp() { if (mvp_dirty) { mvp = mtx_mul(mv[mvtop], proj); mvp_dirty = false; } }
+    void update_mvp() { if (mvp_dirty) { mvp = mtx_mul(mv[mvtop], proj); mvp_dirty = false; mvp_fix_valid = false; } }
 
     void load_vertices(uint32_t addr, int n, int v0) {
         update_mvp();
@@ -722,8 +723,12 @@ private:
                 }
                 v.r = r > 1 ? 1 : r; v.g = g > 1 ? 1 : g; v.b = b > 1 ? 1 : b; v.a = c3 / 255.0f;
                 if (geom & GM_TEXTURE_GEN) {
-                    v.s = (tx * 0.5f + 0.5f) * 32.0f * tex_sc * 32.0f / 32.0f;
-                    v.t = (ty * 0.5f + 0.5f) * 32.0f * tex_tc * 32.0f / 32.0f;
+                    // reflection: the normal against the camera's right/up vectors, 0..1 over 1024 texels before the texture scale
+                    float ds = tx * lookat[0][0] + ty * lookat[0][1] + tz * lookat[0][2], dt = tx * lookat[1][0] + ty * lookat[1][1] + tz * lookat[1][2];
+                    ds = ds < -1 ? -1 : ds > 1 ? 1 : ds; dt = dt < -1 ? -1 : dt > 1 ? 1 : dt;
+                    if (geom & GM_TEXTURE_GEN_LINEAR) { ds = acosf(-ds) * 0.31830989f; dt = acosf(-dt) * 0.31830989f; }
+                    else { ds = ds * 0.5f + 0.5f; dt = dt * 0.5f + 0.5f; }
+                    v.s = ds * 1024.0f * tex_sc; v.t = dt * 1024.0f * tex_tc;
                 }
             } else {
                 v.r = c0 / 255.0f; v.g = c1 / 255.0f; v.b = c2 / 255.0f; v.a = c3 / 255.0f;
@@ -833,7 +838,20 @@ private:
             case G_GEOMETRYMODE: touch(); geom = (geom & w0) | w1; break;
             case G_MOVEWORD: {
                 int idx = (w0 >> 16) & 0xFF; uint32_t off = w0 & 0xFFFF;
-                if (idx == 2) { numlights = (w1 & 0xFFFF) / 24; if (numlights > 7) numlights = 7; }
+                if (idx == 0) {
+                    // gSPInsertMatrix: overwrites two 16-bit halves of the combined matrix (0x00..0x1F integer parts, 0x20..0x3F fractions).
+                    // Camera-facing objects (fireballs, effects, items) replace the rotation part this way after gSPMvpRecalc.
+                    touch();
+                    update_mvp();
+                    if (!mvp_fix_valid) { for (int i = 0; i < 16; i++) mvp_fix[i] = (int32_t)(int64_t)(mvp.m[i >> 2][i & 3] * 65536.0f); mvp_fix_valid = true; }
+                    int e = (off & 0x1F) >> 1;
+                    for (int k = 0; k < 2; k++) {
+                        uint32_t h = k ? (w1 & 0xFFFF) : (w1 >> 16); int i = (e + k) & 15; uint32_t c = (uint32_t)mvp_fix[i];
+                        c = (off & 0x20) ? ((c & 0xFFFF0000u) | h) : ((c & 0xFFFFu) | (h << 16));
+                        mvp_fix[i] = (int32_t)c; mvp.m[i >> 2][i & 3] = (float)(int32_t)c / 65536.0f;
+                    }
+                }
+                else if (idx == 2) { numlights = (w1 & 0xFFFF) / 24; if (numlights > 7) numlights = 7; }
                 else if (idx == 10) {
                     /* G_MW_LIGHTCOL: new colour for light slot off/24 (offset 0 is the first light, offset 24*numlights the ambient) */
                     int slot = off / 24;
@@ -854,6 +872,10 @@ private:
                 } else if (idx == 10) {
                     int slot = ofs / 24;
                     if (g_dbg_lights) { static int q; if (q++ < 30) arm_log("MOVEMEM light w0=%08x ofs=%u slot=%d rgb %d %d %d dir %d %d %d\n", w0, ofs, slot, rd8(a), rd8(a+1), rd8(a+2), (int8_t)rd8(a+8), (int8_t)rd8(a+9), (int8_t)rd8(a+10)); }
+                    if (slot < 2) {      // gSPLookAt
+                        float x = (int8_t)rd8(a + 8), y = (int8_t)rd8(a + 9), z = (int8_t)rd8(a + 10), l = sqrtf(x * x + y * y + z * z);
+                        if (l > 0) { lookat[slot][0] = x / l; lookat[slot][1] = y / l; lookat[slot][2] = z / l; }
+                    }
                     if (slot >= 2 && slot - 2 < 9) {
                         Light& L = lights[slot - 2];
                         L.r = rd8(a) / 255.f; L.g = rd8(a + 1) / 255.f; L.b = rd8(a + 2) / 255.f;

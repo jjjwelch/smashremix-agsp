@@ -24,7 +24,8 @@ for i, n, r, a, s in secs: pairs(W(r, s), 'pair')
 for w in ws: add(w, 'word')
 for i, n, r, a, s in secs:
     if a != ra:
-        for w in W(r, s + 0x4000): add(w, 'word')
+        e = min([x[2] for x in secs if x[2] > r] or [r + s + 0x4000])      # code and all the data behind it, up to the next overlay
+        for w in W(r, e - r): add(w, 'word')
 OKFP = 0
 def iscode(a):
     k = (a - ra) // 4; far = k; n = 0

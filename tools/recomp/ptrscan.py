@@ -34,7 +34,7 @@ for i, n, ro, ra, sz in secs:
             j = k + 2; st.add(j)
             while j < len(ws) and ws[j] == 0: j += 1
             st.add(j)
-    end = min(min(x for x in nxt if x > ro), ro + sz + 0x8000)      # code plus the data that follows it
+    end = min(x for x in nxt if x > ro) if ra < 0x80400000 and ro + sz + 0x40000 > min(x for x in nxt if x > ro) else ro + sz + 0x8000      # code plus the data that follows it
     local = refs(words(ro, end - ro))
     for j in sorted(st):
         a = ra + j * 4
