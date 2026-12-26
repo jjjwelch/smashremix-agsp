@@ -22,7 +22,9 @@ for n, b in body.items():
     for c, a in tail.findall(b):
         if a: t |= addr.get(int(a, 16), set())
         else: t.add(c)
+    for a in re.findall(r'ra_pl = 0x([0-9A-F]{8})u', b): t |= addr.get(int(a, 16), set())      # planted return address (fixhookra.py)
     tails[n] = t
+    if 'ra_pl = 0x801' in b: E.add(n)
     if not chunk(n) and any(chunk(x) and x.split('_s80')[0].split('__at_')[0] != n for x in t): E.add(n)
 while True:
     new = {n for n, t in tails.items() if n not in E and not chunk(n) and t & E and n not in E}
