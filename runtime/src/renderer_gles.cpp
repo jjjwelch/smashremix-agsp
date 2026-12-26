@@ -255,7 +255,7 @@ private:
         if (scale < 1) scale = 1;
         rw = (int)(320 * scale); rh = (int)(240 * scale);
         const char* ext = (const char*)glGetString(GL_EXTENSIONS); if (!ext) ext = "";
-        const bool d24 = strstr(ext, "GL_OES_depth24") != nullptr;
+        bool d24 = strstr(ext, "GL_OES_depth24") != nullptr;
         decal_units = d24 ? -64.0f : -2.0f;
         glGenRenderbuffers(1, &rb_depth);
         glBindRenderbuffer(GL_RENDERBUFFER, rb_depth);
@@ -272,6 +272,10 @@ private:
             glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex, 0);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rb_depth);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE && d24) {       // not with this depth format after all
+                d24 = false; decal_units = -2.0f;
+                glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, rw, rh);
+            }
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) arm_log("gfx: framebuffer incomplete\n");
             glClearColor(0, 0, 0, 1);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);

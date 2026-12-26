@@ -224,8 +224,17 @@ void recomp_run(const recomp::Configuration& cfg, void (*pump)(void*), void* pum
                                cfg.events_callbacks, cfg.error_handling_callbacks, cfg.threads_callbacks);
     ultramodern::set_message_queue_control(cfg.message_queue_control);
 
-    // RDRAM: 8 MB plus a page for the PI handles librecomp keeps just above it (0x80800000)
-    uint8_t* rdram = (uint8_t*)mmap(nullptr, recomp::allocation_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    // RDRAM: 8 MB plus a page for the PI handles librecomp keeps just above it (0x80800000). The rest of the N64's direct-mapped address space
+    // (0x80000000-0xBFFFFFFF: RAM that is not fitted, hardware registers) can be read there without a fault, and a few places in the game and in
+    // Remix do so when they look at an item that is not there (instrument overrides with no track playing: 0xA444D3xx). Here it reads as zeros.
+    uint8_t* rdram = (uint8_t*)MAP_FAILED;
+    for (size_t mb : { 1024, 768, 656, 0 }) {
+        const size_t size = mb ? mb << 20 : (size_t)recomp::allocation_size;
+        rdram = (uint8_t*)mmap(nullptr, size, PROT_READ, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0);
+        if (rdram == (uint8_t*)MAP_FAILED) continue;
+        if (mprotect(rdram, recomp::allocation_size, PROT_READ | PROT_WRITE) == 0) { arm_log("memory: N64 address space at %p, %zu MB\n", (void*)rdram, size >> 20); break; }
+        munmap(rdram, size); rdram = (uint8_t*)MAP_FAILED;
+    }
     if (rdram == (uint8_t*)MAP_FAILED) {
         arm_log("cannot allocate RDRAM\n");
         return;
