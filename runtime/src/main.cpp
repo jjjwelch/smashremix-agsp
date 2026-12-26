@@ -13,6 +13,7 @@
 extern "C" {
 #include "arm_glue.h"
 #include "pad.h"
+extern uint8_t* remix_rdram;
 }
 #include "audio.h"
 #include "renderer.h"
@@ -57,6 +58,7 @@ static std::unique_ptr<ultramodern::renderer::RendererContext> create_ctx(uint8_
 
 static void poll_input() { pad_poll(); arm_home_poll(); }
 // REMIX_FAKEPAD=1: pretend a pad is connected; =2 also taps START every few seconds and A in between (headless testing)
+#include "smash_pad.h"
 extern std::atomic<int> g_pres_n;
 static int fakepads() { static int v = getenv("REMIX_NPADS") ? atoi(getenv("REMIX_NPADS")) : 1; return v; }
 static int fakepad() { static int v = getenv("REMIX_FAKEPAD") ? atoi(getenv("REMIX_FAKEPAD")) : 0; return v; }
@@ -70,8 +72,14 @@ static bool script_input(int n, uint16_t* b, float* x, float* y) {
     *b = a ? (uint16_t)(*a)[1] : 0; *x = a ? (*a)[2] : 0; *y = a ? (*a)[3] : 0; return true;
 }
 static bool get_input(int n, uint16_t* b, float* x, float* y) {
-    if (n < pad_count()) return pad_get(n, b, x, y) != 0;
-    if (getenv("REMIX_SCRIPT") && n < fakepads() && script_input(n, b, x, y)) return true;
+    static SmashPad rules;
+    PadState st;
+    if (n < pad_count()) { if (!pad_state(n, &st)) return false; if (remix_rdram) rules.apply(remix_rdram, n, st, b, x, y); else { *b = st.buttons; *x = st.x; *y = st.y; } return true; }
+    if (getenv("REMIX_SCRIPT") && n < fakepads() && script_input(n, b, x, y)) {
+        // REMIX_PADRULES=1: the script is a modern pad (bit 0x40 = the smash button, 0x80 = x/y are the second stick), not an N64 one
+        if (getenv("REMIX_PADRULES") && remix_rdram) { const bool r = *b & 0x80; st = PadState{ (uint16_t)(*b & ~0xC0), (*b & 0x40) != 0, r ? 0 : *x, r ? 0 : *y, r ? *x : 0, r ? *y : 0 }; rules.apply(remix_rdram, n, st, b, x, y); }
+        return true;
+    }
     if (n < fakepads() && fakepad()) {
         *x = getenv("REMIX_FAKEX") ? (float)atof(getenv("REMIX_FAKEX")) : 0; *y = getenv("REMIX_FAKEY") ? (float)atof(getenv("REMIX_FAKEY")) : 0; *b = getenv("REMIX_FAKEBTN") ? (uint16_t)strtol(getenv("REMIX_FAKEBTN"), nullptr, 16) : 0;
         if (fakepad() > 1) { uint64_t t = arm_now_ms() / 100; if (t % 40 == 0) *b = 0x1000; else if (t % 40 == 20) *b = 0x8000; }
@@ -94,6 +102,8 @@ static void vi_callback() {}
 static void gfx_init_callback() {}
 
 extern std::atomic<int> g_dl_n, g_pres_n;
+extern std::atomic<uint32_t> g_vi_ticks;
+size_t ultramodern_gfx_queue();
 extern "C" void remix_mq_dump();
 extern "C" void arm_sample_now(void);
 extern "C" volatile int g_trace_late;
@@ -101,7 +111,7 @@ extern "C" volatile int g_trace_late = 0;
 static void* heartbeat(void*) {
     int beat = 0, last_dl = -1, last_pres = -1, stall = 0, samples = 0;
     // every 2 s: whether display lists and presents are still arriving (a stall shows up as the numbers standing still)
-    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented\n", g_dl_n.load(), g_pres_n.load()); ++beat; { int dl = g_dl_n.load(), pr = g_pres_n.load(); if (dl > 0 && dl == last_dl && pr != last_pres) stall++; else stall = 0; last_dl = dl; last_pres = pr; if (stall >= 3 && samples < 4) { samples++; arm_log("STALL: no display lists for %d s\n", stall * 2); arm_sample_now(); } } if (beat == 3 && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if ((beat == 10 || beat == 16) && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if (getenv("REMIX_MQ_BEAT") && (beat == atoi(getenv("REMIX_MQ_BEAT")) || beat == atoi(getenv("REMIX_MQ_BEAT")) + 5)) remix_mq_dump(); }
+    for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented, %u vi, gfx queue %u\n", g_dl_n.load(), g_pres_n.load(), g_vi_ticks.load(), (unsigned)ultramodern_gfx_queue()); ++beat; { int dl = g_dl_n.load(), pr = g_pres_n.load(); if (dl > 0 && dl == last_dl && pr != last_pres) stall++; else stall = 0; last_dl = dl; last_pres = pr; if (stall >= 3 && samples < 4) { samples++; arm_log("STALL: no display lists for %d s\n", stall * 2); arm_sample_now(); } } if (beat == 3 && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if ((beat == 10 || beat == 16) && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if (getenv("REMIX_MQ_BEAT") && (beat == atoi(getenv("REMIX_MQ_BEAT")) || beat == atoi(getenv("REMIX_MQ_BEAT")) + 5)) remix_mq_dump(); }
     return nullptr;
 }
 static void pump(void*) { pad_poll(); arm_home_poll(); arm_perf_tick(); }
@@ -127,6 +137,7 @@ extern "C" int remix_main(int argc, char** argv) {
     cfg.threads_callbacks = { nullptr };
 
     { pthread_t t; pthread_create(&t, nullptr, heartbeat, nullptr); pthread_detach(t); }
+    { extern int ultramodern_frameskip; ultramodern_frameskip = getenv("REMIX_FRAMESKIP") ? atoi(getenv("REMIX_FRAMESKIP")) : arm_cfg_int("frameskip", 2); }
     audio_start();
     recomp_run(cfg, pump, nullptr);
     audio_stop();

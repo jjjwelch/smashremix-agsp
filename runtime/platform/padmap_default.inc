@@ -1,4 +1,5 @@
-/* the built-in layout, the same text the AGSP Game Tool writes as buttons.txt (see tools/arm/gen_padmap_default.py) */
+/* the built-in layout, in the form the AGSP Game Tool writes as buttons.txt. L2/R2 = Z (shield), L1 = L (taunt), R1 = R (grab).
+ * "cu" (Cross) jumps in a match and is A in menus, "sel" (Triangle) and the right stick are smash attacks: see smash_pad.h */
 static const char *const sDefaultText =
     "# buttons.txt: which pad button is each game button (made by the AGSP Game Tool).\n"
     "# Edit by hand if you like: see the README. Delete this file to get the game's built-in layout back.\n"
@@ -8,9 +9,9 @@ static const char *const sDefaultText =
     "stick2 = right\n"
     "a     = x\n"
     "b     = b\n"
-    "z     = lb rb\n"
-    "l     = none\n"
-    "r     = lt rt\n"
+    "z     = lt rt\n"
+    "l     = lb\n"
+    "r     = rb\n"
     "start = start\n"
     "cu    = a\n"
     "cd    = none\n"
@@ -27,9 +28,9 @@ static const char *const sDefaultText =
     "stick2 = right\n"
     "a     = j0\n"
     "b     = j1\n"
-    "z     = j8 j9\n"
-    "l     = none\n"
-    "r     = lt rt\n"
+    "z     = lt rt\n"
+    "l     = j8\n"
+    "r     = j9\n"
     "start = j7\n"
     "cu    = j3\n"
     "cd    = none\n"
@@ -47,7 +48,7 @@ static const char *const sDefaultText =
     "a     = j1\n"
     "b     = j3\n"
     "z     = j17\n"
-    "l     = none\n"
+    "l     = j7\n"
     "r     = j0\n"
     "start = j6\n"
     "cu    = none\n"

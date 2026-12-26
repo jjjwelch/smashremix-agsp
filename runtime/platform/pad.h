@@ -7,8 +7,10 @@ extern "C" {
 #endif
 void pad_poll(void);
 int pad_count(void);
-/* the state of the pad on port `port`: N64 button bits, stick -1..1 (up is +). 0 if no such pad. */
-int pad_get(int port, uint16_t *buttons, float *x, float *y);
+/* the state of the pad on port `port`, before the game's own rules (smash_pad.h): N64 button bits, `sel` the smash button, x/y the stick and
+ * rx/ry the second stick (-1..1, up is +). 0 if no such pad. */
+typedef struct { uint16_t buttons; int sel; float x, y, rx, ry; } PadState;
+int pad_state(int port, PadState *p);
 #ifdef __cplusplus
 }
 #endif

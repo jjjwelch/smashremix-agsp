@@ -182,6 +182,10 @@ void remix_alloc_note(unsigned size, unsigned align, unsigned ret, unsigned ra)
     g_alloc_ring[i][0] = size; g_alloc_ring[i][1] = align; g_alloc_ring[i][2] = ret; g_alloc_ring[i][3] = ra;
 }
 
+/* the N64 registers of the running game thread (as of its last call) and the N64's memory, for the crash report */
+__thread uint32_t *remix_cur_regs;
+uint8_t *remix_rdram;
+
 /* ---- crash report: where it died (addresses; the unstripped build resolves them) */
 static void crash_handler(int sig, siginfo_t *si, void *uc_)
 {
@@ -215,6 +219,23 @@ static void crash_handler(int sig, siginfo_t *si, void *uc_)
                  uc->uc_mcontext.arm_r4, uc->uc_mcontext.arm_r5, uc->uc_mcontext.arm_r6, uc->uc_mcontext.arm_r7,
                  uc->uc_mcontext.arm_r8, uc->uc_mcontext.arm_r9, uc->uc_mcontext.arm_r10);
     write(2, b, (size_t)n);
+    if (remix_cur_regs)
+    {
+        int k;
+
+        for (k = 0; k < 32; k += 8)
+        {
+            const uint32_t *r = remix_cur_regs + k;
+            n = snprintf(b, sizeof(b), "CRASH: n64 r%-2d %08x %08x %08x %08x %08x %08x %08x %08x\n", k, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+            write(2, b, (size_t)n);
+            arm_log("%s", b);
+        }
+    }
+    if (remix_rdram && getenv("REMIX_CRASHDUMP"))
+    {
+        int fd = open("crash_rdram.bin", O_CREAT | O_TRUNC | O_WRONLY, 0644);
+        if (fd >= 0) { ssize_t w = write(fd, remix_rdram, 8 << 20); (void)w; close(fd); }
+    }
     {
         unsigned total = g_dma_n, k;
         n = snprintf(b, sizeof(b), "CRASH: last DMAs (rom ram size), newest first, total %u:\n", total);

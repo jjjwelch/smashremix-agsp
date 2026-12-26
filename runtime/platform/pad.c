@@ -96,6 +96,12 @@ static void Rescan(void)
                     SDL_JoystickNameForIndex(i) ? SDL_JoystickNameForIndex(i) : "?", SDL_JoystickGetDeviceVendor(i),
                     SDL_JoystickGetDeviceProduct(i), SDL_IsGameController(i) ? 1 : 0,
                     IsStock(i) ? "[console]" : (SDL_JoystickGetDeviceVendor(i) == 0x054c ? "[ps4]" : "[pad]"));
+        for (i = 0; i < sSrcN; i++)
+        {
+            char *map = sSrc[i].gc ? SDL_GameControllerMapping(sSrc[i].gc) : NULL;
+            arm_log("pad: player %d is #%d, layout [%s]%s%.240s\n", i + 1, sSrc[i].idx, sSecName[sSrc[i].kind], map ? ", SDL: " : "", map ? map : "");
+            if (map) SDL_free(map);
+        }
         sSeen = n;
     }
 }
@@ -155,45 +161,38 @@ static float Axis(int v, int dead)
     return v < 0 ? -out : out;
 }
 
-int pad_get(int port, uint16_t *buttons, float *x, float *y)
+int pad_state(int port, PadState *p)
 {
     Src *s;
     const Map *m;
-    uint32_t b = 0;
-    int sx, sy, i;
+    int sx, sy, rx, ry, i, k;
     static const struct { unsigned act; uint16_t bit; } T[] = {
         { PM_A, N_A }, { PM_B, N_B }, { PM_Z, N_Z }, { PM_L, N_L }, { PM_R, N_R }, { PM_START, N_START },
         { PM_CU, N_CU }, { PM_CD, N_CD }, { PM_CL, N_CL }, { PM_CR, N_CR },
         { PM_DU, N_DU }, { PM_DD, N_DD }, { PM_DL, N_DL }, { PM_DR, N_DR },
     };
 
+    memset(p, 0, sizeof(*p));
     if (port < 0 || port >= sSrcN)
         return 0;
     s = &sSrc[port];
     m = &sMap[s->kind];
-    for (i = 0; i < (int)(sizeof(T) / sizeof(T[0])); i++)
+    for (k = 0; k < NACT; k++)
     {
-        int k;
-
-        for (k = 0; k < NACT; k++)
-            if (sActs[k].mask == T[i].act && list_down(s, &m->act[k]))
-                b |= T[i].bit;
+        if (!list_down(s, &m->act[k]))
+            continue;
+        if (sActs[k].mask == PM_SEL)
+            p->sel = 1;
+        for (i = 0; i < (int)(sizeof(T) / sizeof(T[0])); i++)
+            if (sActs[k].mask == T[i].act)
+                p->buttons |= T[i].bit;
     }
     src_stick(s, m->stick, &sx, &sy);
-    *x = Axis(sx, 6000);
-    *y = -Axis(sy, 6000);
-    /* the second stick as the C buttons when the layout has no C buttons of its own */
-    if (m->stick2 != ST_NONE)
-    {
-        int rx, ry;
-
-        src_stick(s, m->stick2, &rx, &ry);
-        if (ry < -16000) b |= N_CU;
-        if (ry > 16000) b |= N_CD;
-        if (rx < -16000) b |= N_CL;
-        if (rx > 16000) b |= N_CR;
-    }
-    *buttons = (uint16_t)b;
+    p->x = Axis(sx, 5000);
+    p->y = -Axis(sy, 5000);
+    src_stick(s, m->stick2, &rx, &ry);
+    p->rx = Axis(rx, 5000);
+    p->ry = -Axis(ry, 5000);
     log_presses(s);
     return 1;
 }

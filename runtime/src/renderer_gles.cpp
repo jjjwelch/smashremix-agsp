@@ -119,8 +119,9 @@ public:
         if (!t_report) t_report = t;
         if (t - t_report < 10000000u || !n_lists) return;
         const double n = (double)n_lists;
-        arm_log("gfx: %.1f lists/s, each: read %.1f ms, draw %.1f ms, show %.1f ms; %.0f draws, %.0f vertices, %.2f new textures, %u kept\n", n * 1e6 / (double)(t - t_report),
-                us_list / n / 1000, us_draw / n / 1000, us_swap / n / 1000, n_draws / n, n_verts / n, tex_new / n, (unsigned)texcache.size());
+        arm_log("gfx: %.1f lists/s, each: read %.1f ms, draw %.1f ms, show %.1f ms; %.0f draws, %.0f vertices, %.2f new textures, %u kept; left out %.1f/s\n", n * 1e6 / (double)(t - t_report),
+                us_list / n / 1000, us_draw / n / 1000, us_swap / n / 1000, n_draws / n, n_verts / n, tex_new / n, (unsigned)texcache.size(), n_skipped * 1e6 / (double)(t - t_report));
+        n_skipped = 0;
         us_list = us_draw = us_swap = n_lists = n_draws = n_verts = 0; tex_new = 0; t_report = t;
     }
 
@@ -143,6 +144,15 @@ public:
         if (g_dl_n <= 6) arm_log("gfx: display list %d done, glError 0x%x\n", g_dl_n.load(), (unsigned)glGetError());
     }
 
+    // a list that is left out: only note which frame buffer it would have filled, so that its old contents are not shown in its place
+    void skip_dl(const OSTask* task) override {
+        g_dl_n++; n_skipped++;
+        uint32_t s[16] = { 0 }, z = zimg ? phys(zimg) : 0, c = 0; int left = 20000;
+        find_target((uint32_t)task->t.data_ptr, s, z, c, left, 0);
+        for (Target& t : targets) if (t.addr && t.addr == c) t.stale = true;
+        skipped_addr = c;
+    }
+
     void update_screen() override {
         g_pres_n++;
         auto* vi = get_vi_regs();
@@ -150,6 +160,7 @@ public:
         // the picture the video interface points at (its start address is a line or two inside the buffer)
         const Target* t = nullptr;
         for (const Target& q : targets) if (q.addr && origin >= q.addr && origin < q.addr + 320 * 4 * 2 && (!t || q.used > t->used)) t = &q;
+        if (skipped_addr && ((t && t->stale) || (!t && origin >= skipped_addr && origin < skipped_addr + 2560))) return;      // that picture was left out
         const int state = !t ? (drawn_any ? 2 : 0) : vi->VI_H_START_REG == 0 ? 0 : 1;      // 0 black, 1 picture, 2 a buffer nothing was drawn to: keep what is there
         if (state == 2 && shown_state >= 0) return;
         if (state == shown_state && (state != 1 || (t->addr == shown_addr && t->version == shown_version))) return;       // same picture as before: nothing to swap or wait for
@@ -172,7 +183,8 @@ private:
     int rw = 640, rh = 480;             // render target
     float scale = 2.0f;
     // one picture per N64 frame buffer, as the game double/triple-buffers them; all share the depth buffer like on the console
-    struct Target { uint32_t addr = 0; GLuint fbo = 0, tex = 0; uint32_t used = 0, version = 0; };
+    struct Target { uint32_t addr = 0; GLuint fbo = 0, tex = 0; uint32_t used = 0, version = 0; bool stale = false; };
+    uint32_t skipped_addr = 0, n_skipped = 0;
     Target targets[4]; int tgt = 0;             // tgt: the one being drawn to
     GLuint rb_depth = 0; float decal_units = -2.0f;
     uint32_t shown_addr = 0, shown_version = 0, version = 0; int shown_state = -1;
@@ -643,11 +655,29 @@ private:
         for (int i = 0; i < 4; i++) if (targets[i].addr == a) best = i;
         if (best < 0) {
             for (int i = 0; i < 4; i++) if (!(targets[i].addr && targets[i].addr == shown_addr) && (best < 0 || targets[i].used < targets[best].used)) best = i;
-            targets[best].addr = a;
+            targets[best].addr = a; targets[best].stale = false;
             if (g_dbg_targets) arm_log("gfx: frame buffer %06X -> picture %d (frame %u)\n", a, best, frame_no);
         }
         tgt = best; gfxtest_target_ = a;
-        if (targets[best].used != frame_no) { targets[best].used = frame_no; targets[best].version = ++version; }
+        if (targets[best].used != frame_no) { targets[best].used = frame_no; targets[best].version = ++version; targets[best].stale = false; }
+    }
+
+    // the colour image of the first thing a list draws (true: found)
+    bool find_target(uint32_t addr, uint32_t* s, uint32_t& z, uint32_t& c, int& left, int depth) const {
+        auto ph = [&](uint32_t a) { return (a >> 24) < 16 ? (s[(a >> 24) & 15] + (a & 0xFFFFFF)) & 0xFFFFFF : a & 0xFFFFFF; };
+        if (depth > 12) return false;
+        for (uint32_t p = ph(addr); left-- > 0; p += 8) {
+            const uint32_t w0 = rd32(p), w1 = rd32(p + 4);
+            switch (w0 >> 24) {
+            case G_ENDDL: return false;
+            case G_DL: if ((w0 >> 16) & 255) p = ph(w1) - 8; else if (find_target(w1, s, z, c, left, depth + 1)) return true; break;
+            case G_MOVEWORD: if (((w0 >> 16) & 255) == 6) s[((w0 & 0xFFFF) >> 2) & 15] = w1 & 0xFFFFFF; break;
+            case G_SETZIMG: z = ph(w1); break;
+            case G_SETCIMG: c = ph(w1); break;
+            case G_TRI1: case G_TRI2: case G_TEXRECT: case G_FILLRECT: if (c && c != z) return true; break;
+            }
+        }
+        return false;
     }
 
     // a state command: the next triangle looks at the whole state again (and goes on with the current draw if nothing really changed)

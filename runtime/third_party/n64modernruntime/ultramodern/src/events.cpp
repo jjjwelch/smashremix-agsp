@@ -71,6 +71,7 @@ public:
         q_.pop_front();
         return true;
     }
+    size_t size() { std::lock_guard<std::mutex> l(mu_); return q_.size(); }
 private:
     std::mutex mu_;
     std::condition_variable cv_;
@@ -214,6 +215,8 @@ extern "C" void osViSetEvent(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, u32 ret
 }
 
 uint64_t total_vis = 0;
+std::atomic<uint32_t> g_vi_ticks{0};        // vertical interrupts delivered (for the log)
+
 
 
 extern std::atomic_bool exited;
@@ -254,6 +257,7 @@ void vi_thread_func() {
             //printf("Skipped % " PRId64 " frames in VI interupt thread!\n", new_total_vis - total_vis - 1);
         }
         total_vis = new_total_vis;
+        g_vi_ticks++;
 
         // If the game hasn't started yet, set a dummy VI mode and origin.
         if (!ultramodern::is_game_started()) {
@@ -373,6 +377,9 @@ void ultramodern::trigger_config_action() {
 std::atomic<ultramodern::renderer::SetupResult> renderer_setup_result = ultramodern::renderer::SetupResult::Success;
 std::atomic<ultramodern::renderer::GraphicsApi> renderer_chosen_api = ultramodern::renderer::GraphicsApi::Auto;
 
+
+int ultramodern_frameskip = 2;      // how many pictures in a row may be left out (0: none)
+
 void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_ready, ultramodern::renderer::WindowHandle window_handle) {
     bool enabled_instant_present = false;
     using namespace std::chrono_literals;
@@ -401,6 +408,13 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
     // Notify the caller thread that this thread is ready.
     thread_ready->signal();
 
+    // The game does one step of its logic per picture. When a picture takes longer than 1/60 s the whole game would slow down, while the music
+    // carries on at its own speed. So keep an account of the time drawing takes against the 16.7 ms there are per step, and when it is
+    // overdrawn leave a picture out: the game keeps its pace and only the picture rate drops. A retrace that went by without a new list
+    // because this thread was busy counts extra. Never more than ultramodern_frameskip in a row.
+    using clk = std::chrono::steady_clock;
+    int skipped = 0; double over = 0;        // ms
+    uint32_t list_vi = 0; clk::time_point list_time = clk::now(); clk::duration busy{};
     while (!exited) {
         // Try to pull an action from the queue
         Action action;
@@ -413,11 +427,30 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
                 PTR(u64) displaylist = task_action->task.t.data_ptr;
                 ultramodern::extensions::on_displaylist_submitted(displaylist);
 
+                {
+                    const uint32_t vi = g_vi_ticks.load(); const auto now = clk::now();
+                    const uint32_t passed = vi - list_vi;
+                    over += std::chrono::duration<double, std::milli>(busy).count() - 16.4;
+                    if (passed > 6) over = 0;                   // a pause of the game's own (loading)
+                    else if (passed > 1 && busy * 2 > now - list_time) over += 4.0 * (passed - 1);
+                    over = std::clamp(over, -8.0, 40.0);
+                    list_vi = vi; list_time = now; busy = {};
+                }
+                if (over > 8 && skipped < ultramodern_frameskip) {
+                    skipped++;
+                    renderer_context->skip_dl(&task_action->task);
+                    sp_complete();
+                    dp_complete();
+                    continue;
+                }
+                skipped = 0;
+
                 // The game changes viewports and the like for the next frame as soon as the RSP is done, so that is only reported once the
                 // whole list has been read (reporting it up front made pictures in the demos jump). The audio task runs next, in parallel with the drawing.
                 renderer_context->send_dl(&task_action->task);
                 sp_complete();
                 renderer_context->finish_dl();
+                busy += clk::now() - list_time;
 
                 dp_complete();
                 // TODO hook the parsed event up to the actual parsing point when a callback is added to RT64.
@@ -427,7 +460,7 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
             }
             else if (const auto* screen_update_action = std::get_if<ScreenUpdateAction>(&action)) {
                 events_context.vi.update_screen_regs = screen_update_action->regs;
-                renderer_context->update_screen();
+                { const auto t0 = clk::now(); renderer_context->update_screen(); busy += clk::now() - t0; }
                 display_refresh_rate = renderer_context->get_display_framerate();
                 resolution_scale = renderer_context->get_resolution_scale();
             }
@@ -671,3 +704,4 @@ void ultramodern::join_event_threads() {
     events_context.sp_task_queue.enqueue(nullptr);
     events_context.sp.task_thread.join();
 }
+size_t ultramodern_gfx_queue() { return events_context.action_queue.size(); }

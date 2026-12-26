@@ -19,6 +19,7 @@ public:
     void enable_instant_present() override {}
     void send_dl(const OSTask* t) override {
         dls++;
+        slow(0); slow_new = true;
         // REMIX_VILOG=1: what is drawn to and what the video interface shows, as the real renderer's present logic sees it
         if (getenv("REMIX_VILOG")) {
             uint32_t seg[16] = {0}, ti = 0, tw = 0; std::vector<Ref> R; walk((uint32_t)t->t.data_ptr, seg, R, 0, ti, tw);
@@ -70,11 +71,21 @@ public:
         race_frames++; if (tot) { race_bad++; if (race_bad < 60) { arm_log("RACE dl %u:", dls); for (int k = 0; k < 6; k++) if (bad[k]) arm_log(" %d %s (first %06x)", bad[k], nm[k], first[k]); arm_log("\n"); } }
         if (race_frames % 500 == 0) arm_log("RACE summary: %d of %d display lists overwritten while in use\n", race_bad, race_frames);
     }
+    // REMIX_SLOW=a,b: take a ms for every display list and b ms to show every new picture, like the console does
+    uint32_t slow_o = 0; bool slow_new = false;
+    void slow(int k) {
+        static int ms[2] = { -1, -1 };
+        if (ms[0] < 0) { ms[0] = ms[1] = 0; if (const char* e = getenv("REMIX_SLOW")) sscanf(e, "%d,%d", &ms[0], &ms[1]); }
+        if (ms[k]) usleep(ms[k] * 1000);
+    }
     uint32_t fb[4] = {0}, drawn[4] = {0}, last_v = 0, lat = 0, last_dls = 0; int nfb = 0, last_st = -1, newpics = 0;
     int race_frames = 0, race_bad = 0;
+    uint32_t skips = 0;
+    void skip_dl(const OSTask*) override { skips++; }
     void send_dummy_workload(uint32_t) override {}
     void update_screen() override {
         g_pres_n++;
+        { const uint32_t o = get_vi_regs()->VI_ORIGIN_REG; if (o != slow_o) { slow_o = o; if (slow_new) { slow_new = false; slow(1); } } }
         if (getenv("REMIX_VILOG")) {
             auto* vi = get_vi_regs(); uint32_t o = vi->VI_ORIGIN_REG & 0xFFFFFF; int k = -1;
             for (int i = 0; i < 4; i++) if (fb[i] && o >= fb[i] && o < fb[i] + 2560) k = i;
@@ -86,7 +97,7 @@ public:
         // REMIX_POKE="addr(hex) byte from to": write one RDRAM byte at every present in that range (e.g. 800A4AE7 = the 1P stage, to test later stages)
         { static unsigned a = 0, v = 0; static int f0 = 0, f1 = 0; static bool ok = [] { const char* e = getenv("REMIX_POKE"); return e && sscanf(e, "%x %x %d %d", &a, &v, &f0, &f1) == 4; }();
           if (ok && g_pres_n >= f0 && g_pres_n <= f1) rdram[(a & 0xFFFFFF) ^ 3] = (uint8_t)v; }
-        if (++frames % 600 == 0) arm_log("null renderer: %u frames, %u display lists\n", frames, dls);
+        if (++frames % 600 == 0) arm_log("null renderer: %u frames, %u display lists, %u left out\n", frames, dls, skips);
         arm_frame_presented();
     }
     void shutdown() override {}

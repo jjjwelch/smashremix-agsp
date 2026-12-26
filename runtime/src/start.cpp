@@ -176,7 +176,7 @@ static void init_game(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
     MEM_W(osMemSize, 0) = 8 * 1024 * 1024;  // the expansion pak: Remix needs it
 }
 
-extern "C" { __thread int remix_hook_tail = 0; }
+extern "C" { __thread int remix_hook_tail = 0; extern __thread uint32_t* remix_cur_regs; extern uint8_t* remix_rdram; }
 
 extern "C" void arm_thread_altstack(void);
 void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t arg) {
@@ -184,6 +184,7 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
     recomp_context ctx{};
     ctx.r29 = sp;
     ctx.r4 = arg;
+    remix_cur_regs = &ctx.r0; remix_rdram = rdram;
     ctx.mips3_float_mode = 0;
     ctx.f_odd = &ctx.f0.u32h;
     recomp_func_t* func = get_function((int32_t)addr);
