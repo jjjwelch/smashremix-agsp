@@ -139,6 +139,7 @@ public:
         const uint64_t t0 = now_us();
         n_draws += cmds.size(); n_verts += verts.size();
         submit();
+        if (discard && depth_begun == frame_no) { const GLenum what = GL_DEPTH_ATTACHMENT; discard(GL_FRAMEBUFFER, 1, &what); }      // the depth stays in the chip: nobody reads it again
         drawn_any = true;
         us_draw += now_us() - t0;
         if (g_dl_n <= 6) arm_log("gfx: display list %d done, glError 0x%x\n", g_dl_n.load(), (unsigned)glGetError());
@@ -170,7 +171,7 @@ public:
         shows++;
         if (shows <= 6) arm_log("gfx: present %u begins (state %d)\n", shows, state);
         const uint64_t t0 = now_us();
-        present(state == 1 ? t->tex : 0);
+        present(state == 1 ? t : nullptr);
         us_swap += now_us() - t0;
         if (shows <= 6) arm_log("gfx: present %u done, glError 0x%x\n", shows, (unsigned)glGetError());
         report();
@@ -183,9 +184,11 @@ private:
     bool drawn_any = false;
     int winw = 640, winh = 480;
     int rw = 640, rh = 480;             // render target
-    float scale = 2.0f;
+    float sx = 2.0f, sy = 2.0f;         // its pixels per N64 pixel
+    bool stretch = false, border = true, rgb565 = false;
+    typedef void (*DiscardFn)(GLenum, GLsizei, const GLenum*); DiscardFn discard = nullptr;
     // one picture per N64 frame buffer, as the game double/triple-buffers them; all share the depth buffer like on the console
-    struct Target { uint32_t addr = 0; GLuint fbo = 0, tex = 0; uint32_t used = 0, version = 0; bool stale = false; };
+    struct Target { uint32_t addr = 0; GLuint fbo = 0, tex = 0; uint32_t used = 0, version = 0; bool stale = false; uint32_t begun = 0; int16_t box[4] = { 0, 0, 0, 0 }; };      // box: where anything was drawn, x0 y0 x1 y1
     uint32_t skipped_addr = 0, n_skipped = 0;
     Target targets[4]; int tgt = 0;             // tgt: the one being drawn to
     GLuint rb_depth = 0; float decal_units = -2.0f;
@@ -273,9 +276,17 @@ private:
     }
 
     void init_gl() {
-        scale = (float)arm_cfg_int("renderscale", 2);
-        if (scale < 1) scale = 1;
-        rw = (int)(320 * scale); rh = (int)(240 * scale);
+        // remix.ini: renderheight lines, renderwidth across (0: as wide as the picture is shown); without them the older renderscale, 1 = 320x240
+        stretch = arm_cfg_int("stretch", 0) != 0; border = arm_cfg_int("border", 1) != 0;
+        const int old = std::max(1, arm_cfg_int("renderscale", 2));
+        int h = arm_cfg_int("renderheight", 0), w = arm_cfg_int("renderwidth", h > 0 ? 0 : 320 * old), shown = winw;
+        if (!stretch && winw * 3 > winh * 4) shown = winh * 4 / 3;
+        if (h <= 0) h = 240 * old;
+        h = std::min(std::max(h, 120), std::max(winh, 240));
+        if (w <= 0) w = (int)((long)h * shown / winh);
+        w = std::min(std::max(w, 160), std::max(winw, 320));
+        rw = w & ~1; rh = h & ~1; sx = rw / 320.0f; sy = rh / 240.0f;
+        rgb565 = arm_cfg_int("rgb565", rw * rh > 640 * 480) != 0;       // (the N64's own picture has 5 bits a colour)
         const char* ext = (const char*)glGetString(GL_EXTENSIONS); if (!ext) ext = "";
         bool d24 = strstr(ext, "GL_OES_depth24") != nullptr;
         decal_units = d24 ? -64.0f : -2.0f;
@@ -285,7 +296,8 @@ private:
         for (Target& t : targets) {
             glGenTextures(1, &t.tex);
             glBindTexture(GL_TEXTURE_2D, t.tex);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            if (rgb565) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, rw, rh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, nullptr);
+            else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -323,7 +335,8 @@ private:
         present_prog = link(compile(GL_VERTEX_SHADER, pvs), compile(GL_FRAGMENT_SHADER, pfs));
         present_loc_tex = glGetUniformLocation(present_prog, "uTex");
         for (auto& t : tiles) t = Tile{};
-        arm_log("gfx: render target %dx%d, window %dx%d\n", rw, rh, winw, winh);
+        if (strstr(ext, "GL_EXT_discard_framebuffer") && arm_cfg_int("discard", 1)) discard = (DiscardFn)arm_window_proc("glDiscardFramebufferEXT");
+        arm_log("gfx: render target %dx%d, %d-bit colour, window %dx%d%s%s\n", rw, rh, rgb565 ? 16 : 32, winw, winh, stretch ? ", stretched over it" : "", discard ? "" : ", no discard");
     }
 
     // ------------------------------------------------------------------ combiner shader generation
@@ -688,7 +701,7 @@ private:
     static void put(float* d, const float* v, int n) { for (int i = 0; i < n; i++) d[i] = v[i]; }
     static float tile_scale(int sh) { return sh == 0 ? 1.0f : sh <= 10 ? 1.0f / (float)(1 << sh) : (float)(1 << (16 - sh)); }
     void scissor_px(int16_t* o, int ulx, int uly, int lrx, int lry) const {
-        int x0 = (int)(ulx * 0.25f * scale), x1 = (int)(lrx * 0.25f * scale), y0 = (int)((240 - lry * 0.25f) * scale), y1 = (int)((240 - uly * 0.25f) * scale);
+        int x0 = (int)(ulx * 0.25f * sx), x1 = (int)(lrx * 0.25f * sx), y0 = (int)((240 - lry * 0.25f) * sy), y1 = (int)((240 - uly * 0.25f) * sy);
         if (x1 < x0) x1 = x0; if (y1 < y0) y1 = y0;
         o[0] = (int16_t)x0; o[1] = (int16_t)y0; o[2] = (int16_t)(x1 - x0); o[3] = (int16_t)(y1 - y0);
     }
@@ -727,7 +740,7 @@ private:
             blend_pack(p->loc[20], d.blend);
         }
         if (rect) { d.vp[2] = (int16_t)rw; d.vp[3] = (int16_t)rh; }
-        else { d.vp[0] = (int16_t)(vp_x * scale); d.vp[1] = (int16_t)((240.0f - (vp_y + vp_h)) * scale); d.vp[2] = (int16_t)(vp_w * scale); d.vp[3] = (int16_t)(vp_h * scale); }
+        else { d.vp[0] = (int16_t)(vp_x * sx); d.vp[1] = (int16_t)((240.0f - (vp_y + vp_h)) * sy); d.vp[2] = (int16_t)(vp_w * sx); d.vp[3] = (int16_t)(vp_h * sy); }
         scissor_px(d.sc, sc_ulx, sc_uly, sc_lrx, sc_lry);
         d.ztest = zcmp ? 1 : zupd ? 2 : 0; d.zwrite = zupd; d.decal = zbuf_on && cyc != CYC_FILL && ((omL >> 10) & 3) == 2;
         if (!cmds.empty() && !cmds.back().kind && cmds.back().target == tgt && !memcmp(&states[cmds.back().state], &d, sizeof d)) return;
@@ -753,6 +766,17 @@ private:
         cmds.push_back(c); st_dirty = true;
     }
 
+    // the first rectangle of this draw is a fill over the whole picture (all but the ten N64 pixels the game leaves black on each side)
+    bool covers(const Cmd& c) const {
+        const DrawState& d = states[c.state];
+        if (d.prog != &flat_prog || d.blend || c.count < 6 || d.ztest == 1) return false;
+        float x0 = 9, y0 = 9, x1 = -9, y1 = -9;
+        for (int i = 0; i < 6; i++) { const GlVertex& v = verts[idx[c.first + i]]; x0 = std::min(x0, v.x); x1 = std::max(x1, v.x); y0 = std::min(y0, v.y); y1 = std::max(y1, v.y); }
+        const float ex = 1.0f - 2 * 11 / 320.0f, ey = 1.0f - 2 * 11 / 240.0f;
+        return x0 <= -ex && x1 >= ex && y0 <= -ey && y1 >= ey && d.sc[0] <= 11 * sx && d.sc[1] <= 11 * sy && d.sc[0] + d.sc[2] >= 309 * sx && d.sc[1] + d.sc[3] >= 229 * sy;
+    }
+    uint32_t depth_begun = 0; bool z_clean = false;
+
     // hand everything collected so far to GL
     void submit() {
         if (cmds.empty()) return;
@@ -768,23 +792,46 @@ private:
         glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVertex), (const void*)offsetof(GlVertex, c));
         glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GlVertex), (const void*)offsetof(GlVertex, s));
         glEnable(GL_SCISSOR_TEST); glDisable(GL_CULL_FACE); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        const DrawState* o = nullptr; Prog* prog = nullptr; GLuint tb[2] = { 0, 0 }; int active = -1;
+        const DrawState* o = nullptr; const Cmd* black_fill = nullptr; Prog* prog = nullptr; GLuint tb[2] = { 0, 0 }; int active = -1;
         int zt = -1, zw = -1, dc = -1, bl = -1; int16_t sc[4] = { -1, -1, -1, -1 }, vp[4] = { -1, -1, -1, -1 };
         glDepthFunc(GL_LEQUAL); glPolygonOffset(-2.0f, decal_units);      // surfaces laid on others: the RDP tolerates about a pixel's depth slope
         static const int lim = getenv("GFX_STOP") ? atoi(getenv("GFX_STOP")) : 1 << 30;
         static const GLenum fac[] = { GL_ONE, GL_ZERO, GL_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO };
         static const int uloc[7] = { U_PRIM, U_ENV, U_FOG, U_BLEND, U_TEXA, U_TEXB, U_PRIMLOD };
         for (const Cmd& c : cmds) {
-            if (c.target != bound) { bound = c.target; glBindFramebuffer(GL_FRAMEBUFFER, targets[bound].fbo); }
+            uint32_t skip = 0;
+            if (c.target != bound) {
+                bound = c.target; glBindFramebuffer(GL_FRAMEBUFFER, targets[bound].fbo);
+                if (targets[bound].begun != frame_no) {
+                    // The picture starts: what the buffers held must not be read back in (the Mali works in tiles). Depth never carries over;
+                    // the colour doesn't when the game begins with a fill over all it shows.
+                    Target& T = targets[bound]; const Cmd* f = nullptr;
+                    for (const Cmd* q = &c; q < cmds.data() + cmds.size() && !f; q++) if (q->target == c.target && !q->kind && q->count) f = q;
+                    const bool whole = f && covers(*f);
+                    skip = 0;
+                    T.begun = frame_no; T.box[0] = T.box[1] = 32767; T.box[2] = T.box[3] = 0;
+                    const bool z = depth_begun != frame_no; depth_begun = frame_no;
+                    if (z || whole) {
+                        glDisable(GL_SCISSOR_TEST); glDepthMask(GL_TRUE); zw = 1; glClearColor(0, 0, 0, 1); glClearDepthf(1.0f);
+                        glClear((z ? GL_DEPTH_BUFFER_BIT : 0) | (whole ? GL_COLOR_BUFFER_BIT : 0)); glEnable(GL_SCISSOR_TEST);
+                        if (z) z_clean = true;
+                        if (whole) { const float* k = states[f->state].u[0]; if (k[0] == 0 && k[1] == 0 && k[2] == 0) black_fill = f; }
+                    }
+                }
+            }
+            if (&c == black_fill) { skip = 6; black_fill = nullptr; }
             if (c.kind == 1) {
+                if (z_clean) continue;
                 if (memcmp(sc, c.sc, sizeof sc)) { memcpy(sc, c.sc, sizeof sc); glScissor(sc[0], sc[1], sc[2], sc[3]); }
                 if (zw != 1) { glDepthMask(GL_TRUE); zw = 1; }
                 glClearDepthf(1.0f); glClear(GL_DEPTH_BUFFER_BIT);
                 continue;
             }
-            if (!c.count) continue;
+            if (c.count <= skip) continue;
             if ((int)draws >= lim) break;
             const DrawState& d = states[c.state];
+            if (d.zwrite) z_clean = false;
+            { int16_t* b = targets[bound].box; b[0] = std::min(b[0], d.sc[0]); b[1] = std::min(b[1], d.sc[1]); b[2] = std::max<int16_t>(b[2], d.sc[0] + d.sc[2]); b[3] = std::max<int16_t>(b[3], d.sc[1] + d.sc[3]); }
             if (d.prog != prog) {
                 prog = d.prog; glUseProgram(prog->id);
                 if (!prog->has[7]) { prog->has[7] = true; if (prog->loc[U_TEX0] >= 0) glUniform1i(prog->loc[U_TEX0], 0); if (prog->loc[U_TEX1] >= 0) glUniform1i(prog->loc[U_TEX1], 1); }
@@ -801,7 +848,7 @@ private:
             if (zw != d.zwrite) { zw = d.zwrite; glDepthMask(zw ? GL_TRUE : GL_FALSE); }
             if (dc != d.decal) { dc = d.decal; if (dc) glEnable(GL_POLYGON_OFFSET_FILL); else glDisable(GL_POLYGON_OFFSET_FILL); }
             if (bl != d.blend) { if (d.blend) { if (bl <= 0) glEnable(GL_BLEND); glBlendFunc(fac[(d.blend >> 1) & 7], fac[(d.blend >> 4) & 7]); } else glDisable(GL_BLEND); bl = d.blend; }
-            glDrawElements(GL_TRIANGLES, (GLsizei)c.count, GL_UNSIGNED_SHORT, (const void*)(uintptr_t)(c.first * 2));
+            glDrawElements(GL_TRIANGLES, (GLsizei)(c.count - skip), GL_UNSIGNED_SHORT, (const void*)(uintptr_t)((c.first + skip) * 2));
             draws++; o = &d;
         }
         (void)o;
@@ -1166,22 +1213,29 @@ if (zimg && phys(cimg) == phys(zimg)) { clear_depth(std::max(sc_ulx, x0), std::m
     }
 
     // ------------------------------------------------------------------ presentation
-    void present(GLuint tex) {
+    void present(const Target* pic) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
         glViewport(0, 0, winw, winh);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
-        if (tex) {
-            // 4:3 picture, letterboxed
+        if (pic) {
+            // 4:3 picture with bars beside it, or over the whole screen (remix.ini stretch=1)
             float aw = (float)winw, ah = (float)winh, w = aw, h = aw * 3.0f / 4.0f;
-            if (h > ah) { h = ah; w = ah * 4.0f / 3.0f; }
+            if (stretch) h = ah; else if (h > ah) { h = ah; w = ah * 4.0f / 3.0f; }
+            // border=0: the black edge the game leaves around its picture stays outside (half a pixel more, for the smoothing)
+            float s0 = 0, s1 = 1, t0 = 0, t1 = 1;
+            if (!border && pic->box[2] > pic->box[0] && pic->box[3] > pic->box[1]) {
+                const float mx = 10.5f / 320, my = 10.5f / 240;
+                s0 = std::min(mx, (pic->box[0] + 0.5f) / rw); s1 = std::max(1 - mx, (pic->box[2] - 0.5f) / rw);
+                t0 = std::min(my, (pic->box[1] + 0.5f) / rh); t1 = std::max(1 - my, (pic->box[3] - 0.5f) / rh);
+            }
             float x0 = (aw - w) * 0.5f, y0 = (ah - h) * 0.5f;
             float X0 = x0 / aw * 2 - 1, X1 = (x0 + w) / aw * 2 - 1, Y0 = y0 / ah * 2 - 1, Y1 = (y0 + h) / ah * 2 - 1;
             const uint8_t W = 255;
-            GlVertex q[4] = { { X0, Y0, 0, 1, 0, 0, { W, W, W, W } }, { X1, Y0, 0, 1, 1, 0, { W, W, W, W } }, { X0, Y1, 0, 1, 0, 1, { W, W, W, W } }, { X1, Y1, 0, 1, 1, 1, { W, W, W, W } } };
+            GlVertex q[4] = { { X0, Y0, 0, 1, s0, t0, { W, W, W, W } }, { X1, Y0, 0, 1, s1, t0, { W, W, W, W } }, { X0, Y1, 0, 1, s0, t1, { W, W, W, W } }, { X1, Y1, 0, 1, s1, t1, { W, W, W, W } } };
             glUseProgram(present_prog);
-            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tex); glUniform1i(present_loc_tex, 0);
+            glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, pic->tex); glUniform1i(present_loc_tex, 0);
             glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2);
             glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GlVertex), &q[0].x);
             glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GlVertex), &q[0].c);

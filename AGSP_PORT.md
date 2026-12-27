@@ -115,9 +115,16 @@ Recompiler problems found and fixed this way (all in tools/recomp):
 `tools/recomp/debug_sp.py` wraps calls to report unbalanced stack pointers: the fastest way to find a corrupting chunk.
 
 ## Running it
-`Smash Remix.arm` expects `remix.z64` (the built Remix ROM, `sh tools/arm/build_rom.sh`) in its folder; `remix.ini` (renderscale=1|2, perf=1, novsync)
+`Smash Remix.arm` expects `remix.z64` (the built Remix ROM, `sh tools/arm/build_rom.sh`) in its folder; `remix.ini` (renderheight, renderwidth, stretch, border, perf=1, novsync: app/data/remix/README.txt in the Game Tool)
 and `buttons.txt` are optional. Env aids: REMIX_FAKEPAD=1|2 (scripted pad), REMIX_DUMP=n,n (display-list dumps for tools/gfxtest),
 REMIX_NULLGFX, REMIX_TRACE_OVL.
 
 ### Recompiler label fix (player select / demo hang)
 N64Recomp emitted at most one branch label per instruction, and labels pointing *outside* the function (tail-call `j` targets, the mid-entry label) sorted first. Every real label was then emitted one or more instructions late, e.g. a loop back-edge skipped its pointer increment and spun forever (`Combo_improve_meter___begin_loop`). The patch now keeps only in-function labels and emits all labels due at an instruction. Also added `0x805215E8` (section 69) as a function start.
+
+### Picture size (December 27)
+`renderheight`/`renderwidth` (0: as wide as it is shown) replace `renderscale`, which still works alone. `stretch=1` fills the screen, `border=0` crops the
+game's ten black pixels (from the scissors a picture used, so a scene that uses more keeps it). Pictures over 640x480 are 16-bit (`rgb565`).
+For the Mali: each picture starts with a full glClear (colour only when the game's first draw is a fill over all it shows; a black fill is then left
+out) and the depth is discarded at its end, so nothing old is read back or written out. gfxtest: GT_WIN=1280x720 GT_renderheight=720 GT_stretch=1 GT_border=0;
+all 100 saved lists and 79 in sequence are unchanged at the old size.

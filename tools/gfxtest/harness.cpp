@@ -13,10 +13,12 @@ static ViRegs vi;
 namespace ultramodern { namespace renderer { ViRegs* get_vi_regs() { return &vi; } } }
 extern "C" {
 void arm_log(const char* f, ...) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); }
-int arm_cfg_int(const char* k, int d) { const char* e = getenv("GT_SCALE"); return (!strcmp(k, "renderscale") && e) ? atoi(e) : d; }
+int arm_cfg_int(const char* k, int d) { char n[64]; snprintf(n, sizeof n, "GT_%s", k); const char* e = getenv(!strcmp(k, "renderscale") ? "GT_SCALE" : n); return e ? atoi(e) : d; }      // GT_SCALE=2, GT_renderheight=720, ...
+void* arm_window_proc(const char* n) { return (void*)eglGetProcAddress(n); }
 void arm_frame_presented(void) {}
 void arm_boot_mark(const char*) {}
 int arm_window_open(int* w, int* h) {
+    if (getenv("GT_WIN")) sscanf(getenv("GT_WIN"), "%dx%d", &W, &H);
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY); eglInitialize(d, 0, 0); eglBindAPI(EGL_OPENGL_ES_API);
     EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
     EGLConfig c; EGLint n; eglChooseConfig(d, ca, &c, 1, &n);
