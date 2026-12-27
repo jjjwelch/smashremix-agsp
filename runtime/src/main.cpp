@@ -12,6 +12,9 @@
 
 extern "C" {
 #include "arm_glue.h"
+extern "C" {
+#include "arm_window.h"
+}
 #include "pad.h"
 extern uint8_t* remix_rdram;
 }
@@ -124,7 +127,12 @@ static void* heartbeat(void*) {
     for (;;) { usleep(2000000); arm_log("alive: %d display lists, %d presented, %u vi, gfx queue %u\n", g_dl_n.load(), g_pres_n.load(), g_vi_ticks.load(), (unsigned)ultramodern_gfx_queue()); ++beat; if (beat % 5 == 0 && pad_reach > 4000) { arm_log("pad: stick pushed up to %d%%, runs helped along %u\n", pad_reach * 100 / 32767, SmashPad::runs); pad_reach = 0; SmashPad::runs = 0; } { int dl = g_dl_n.load(), pr = g_pres_n.load(); if (dl > 0 && dl == last_dl && pr != last_pres) stall++; else stall = 0; last_dl = dl; last_pres = pr; if (stall >= 3 && samples < 4) { samples++; arm_log("STALL: no display lists for %d s\n", stall * 2); arm_sample_now(); } } if (beat == 3 && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if ((beat == 10 || beat == 16) && arm_cfg_int("mqtrace", 0)) remix_mq_dump(); if (getenv("REMIX_MQ_BEAT") && (beat == atoi(getenv("REMIX_MQ_BEAT")) || beat == atoi(getenv("REMIX_MQ_BEAT")) + 5)) remix_mq_dump(); }
     return nullptr;
 }
-static void pump(void*) { pad_poll(); arm_home_poll(); arm_perf_tick(); }
+static void pump(void*) {
+    pad_poll(); arm_home_poll(); arm_perf_tick();
+    static const int quit_ms = getenv("REMIX_QUITMS") ? atoi(getenv("REMIX_QUITMS")) : 0;      // for tests: as if Home had been held
+    static const uint64_t t0 = arm_now_ms();
+    if (quit_ms && arm_now_ms() - t0 > (uint64_t)quit_ms) arm_exit_now();
+}
 
 extern "C" int remix_main(int argc, char** argv) {
     std::string rom = argc > 1 ? argv[1] : "remix.z64";
@@ -133,6 +141,8 @@ extern "C" int remix_main(int argc, char** argv) {
         arm_log("SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    // the screen first: reading the ROM takes seconds, and a television that gets no picture that long gives up
+    { int w, h; if (arm_window_open(&w, &h) == 0) { arm_window_loading(); arm_boot_mark("screen on"); } }
     if (!recomp_load_rom(rom.c_str())) return 1;
     register_game_overlays();
 

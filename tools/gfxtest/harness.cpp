@@ -27,6 +27,7 @@ int arm_window_open(int* w, int* h) {
     *w = W; *h = H; return 0;
 }
 void arm_window_swap(void) {
+extern "C" void arm_boot_mark(const char*) {}
     std::vector<uint8_t> px((size_t)W * H * 4); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
     FILE* f = fopen(outfn, "wb"); fprintf(f, "P6\n%d %d\n255\n", W, H);
     for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(&px[((size_t)y * W + x) * 4], 1, 3, f);

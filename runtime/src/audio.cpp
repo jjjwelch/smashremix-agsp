@@ -112,6 +112,7 @@ void stats(size_t held) {
     st = Stats(); st.t = now; dropped = 0;
 }
 
+std::atomic<bool> stopped{false};
 void thread_main() {
     arm_fpu_setup();
     latency_ms = (unsigned)arm_cfg_int("audiolat", 60);
@@ -150,12 +151,15 @@ void thread_main() {
             stats(held);
             usleep(10000);
             // the sound card can be busy for a while after boot or a previous run; keep trying for a minute
-            if (++silent_ticks % 200 == 0 && silent_tries < 30) {
+            if (++silent_ticks % (silent_tries < 8 ? 50 : 200) == 0 && silent_tries < 36) {
                 silent_tries++;
                 if (pcm_open()) arm_log("audio: sound device came up after %d retries\n", silent_tries);
             }
         }
     }
+    if (pcm && p_close) p_close(pcm);
+    pcm = nullptr;
+    stopped.store(true);
 }
 }
 
@@ -163,6 +167,11 @@ void audio_start() {
     ring.assign(kRingSamples, 0);
     running.store(true);
     worker = std::thread(thread_main);
+}
+
+extern "C" void arm_audio_quit() {
+    if (!running.exchange(false)) return;
+    for (int i = 0; i < 40 && !stopped.load(); i++) usleep(10000);
 }
 
 void audio_stop() {

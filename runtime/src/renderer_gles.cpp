@@ -163,6 +163,8 @@ public:
         if (skipped_addr && ((t && t->stale) || (!t && origin >= skipped_addr && origin < skipped_addr + 2560))) return;      // that picture was left out
         const int state = !t ? (drawn_any ? 2 : 0) : vi->VI_H_START_REG == 0 ? 0 : 1;      // 0 black, 1 picture, 2 a buffer nothing was drawn to: keep what is there
         if (state == 2 && shown_state >= 0) return;
+        if (state != 1 && shown_state < 0) return;       // the game is still starting: leave "LOADING" up
+        if (shown_state < 0) arm_boot_mark("first picture");
         if (state == shown_state && (state != 1 || (t->addr == shown_addr && t->version == shown_version))) return;       // same picture as before: nothing to swap or wait for
         shown_state = state; if (t) { shown_addr = t->addr; shown_version = t->version; }
         shows++;

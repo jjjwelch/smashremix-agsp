@@ -12,6 +12,8 @@ void arm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void arm_log_flush(void);
 int arm_cfg_int(const char *key, int def);
 void arm_exit_now(void) __attribute__((noreturn));
+void arm_audio_quit(void);                  /* close the sound card (waits a moment for its thread) */
+void arm_boot_mark(const char *what);       /* "boot: 1.2 s: ..." */
 void arm_fpu_setup(void);                   /* flush-to-zero, as the SH-4 build runs (call in every thread) */
 uint64_t arm_now_ms(void);
 void arm_home_poll(void);                   /* Home held for a second quits */

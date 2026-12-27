@@ -206,6 +206,7 @@ extern "C" void osSetEventMesg(RDRAM_ARG OSEvent event_id, PTR(OSMesgQueue) mq_,
 }
 
 extern "C" void arm_log(const char*, ...);
+extern "C" void arm_window_quit_check(void);
 extern "C" void osViSetEvent(RDRAM_ARG PTR(OSMesgQueue) mq_, OSMesg msg, u32 retrace_count) {
     std::lock_guard lock{ events_context.message_mutex };
     ViState* next_state = events_context.vi.get_next_state();
@@ -416,6 +417,7 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
     int skipped = 0; double over = 0;        // ms
     uint32_t list_vi = 0; clk::time_point list_time = clk::now(); clk::duration busy{};
     while (!exited) {
+        arm_window_quit_check();
         // Try to pull an action from the queue
         Action action;
         if (events_context.action_queue.wait_dequeue_timed(action, 50ms)) {

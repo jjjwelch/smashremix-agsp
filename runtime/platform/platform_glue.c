@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include "arm_glue.h"
+#include "arm_window.h"
 
 int main(int argc, char **argv);
 
@@ -413,7 +414,7 @@ static void log_open(void)
     dup2(fileno(sLog), 1);
     dup2(fileno(sLog), 2);
     setvbuf(stdout, NULL, _IOLBF, 0);
-    arm_log("Smash Remix console port, build fix46\n");
+    arm_log("Smash Remix console port, build fix47\n");
     crash_install();
 }
 
@@ -425,12 +426,30 @@ uint64_t arm_now_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+/* how long the start takes, step by step */
+void arm_boot_mark(const char *what)
+{
+    static uint64_t t0;
+    uint64_t t = arm_now_ms();
+
+    if (!t0)
+        t0 = t;
+    arm_log("boot: %5.2f s: %s\n", (double)(t - t0) / 1000.0, what);
+}
+
 void arm_exit_now(void)
 {
-        arm_perf_restore();
+    static int quitting;
+
+    if (__atomic_exchange_n(&quitting, 1, __ATOMIC_ACQ_REL))    /* another thread is already at it */
+        for (;;)
+            pause();
+    arm_window_quit();
+    arm_audio_quit();
+    arm_perf_restore();
     arm_log("exit\n");
     arm_log_flush();
-    _exit(0);       /* SDL's DRM state is restored by the kernel when the process goes */
+    _exit(0);
 }
 
 /* ---- the SH-4 runs the game with its FPU flushing denormals to zero (FPSCR.DN); the VFP's FZ bit is the same rule
@@ -746,9 +765,12 @@ int remix_main(int argc, char **argv);
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--hold-screen") == 0)
+        return arm_hold_screen(argc, argv);
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     log_open();
+    arm_boot_mark("start");
     arm_fpu_setup();
     arm_perf_start();
     return remix_main(argc, argv);

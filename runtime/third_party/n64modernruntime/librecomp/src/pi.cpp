@@ -15,18 +15,85 @@ void remix_trace(const char* fmt, ...);
 #include <ultramodern/ultra64.h>
 #include <ultramodern/ultramodern.hpp>
 
-static std::vector<uint8_t> rom;
+// The ROM is 62 MB and the card reads some 15-20 MB/s, so the game starts at once and a thread reads the file meanwhile. What the game asks
+// for before the thread has got there is read on the spot, ahead of it.
+#include <atomic>
+#include <thread>
+#include <unistd.h>
+#include <sys/mman.h>
+extern "C" void arm_log(const char*, ...);
+extern "C" void arm_boot_mark(const char*);
+extern "C" void arm_exit_now(void);
+namespace {
+std::vector<uint8_t> rom_vec;
+uint8_t* rom_ptr = nullptr; size_t rom_len = 0;
+int rom_fd = -1;
+constexpr size_t kChunk = 128 * 1024;
+std::unique_ptr<std::atomic<uint8_t>[]> rom_have;
+std::atomic<bool> rom_all{true};
+std::atomic<int> rom_wanted{0};
+std::mutex rom_mutex;
+
+void rom_chunk(size_t c) {          // with rom_mutex held
+    if (rom_have[c].load(std::memory_order_relaxed)) return;
+    size_t at = c * kChunk; const size_t end = std::min(at + kChunk, rom_len);
+    for (int bad = 0; at < end; ) {
+        const ssize_t n = pread(rom_fd, rom_ptr + at, end - at, (off_t)at);
+        if (n > 0) { at += (size_t)n; continue; }
+        if (++bad < 20) { usleep(20000); continue; }
+        arm_log("rom: cannot read the file at %zu\n", at);
+        arm_exit_now();
+    }
+    static const int slow = getenv("REMIX_ROMSLOW") ? atoi(getenv("REMIX_ROMSLOW")) : 0;     // for tests: a card this many ms slower per piece
+    if (slow) usleep((useconds_t)slow * 1000);
+    rom_have[c].store(1, std::memory_order_release);
+}
+void rom_need(size_t at, size_t n) {
+    if (rom_all.load(std::memory_order_acquire) || !n || at >= rom_len) return;
+    const size_t last = (std::min(at + n, rom_len) - 1) / kChunk;
+    for (size_t c = at / kChunk; c <= last; c++) {
+        if (rom_have[c].load(std::memory_order_acquire)) continue;
+        rom_wanted++;
+        { std::lock_guard lock{ rom_mutex }; rom_chunk(c); }
+        rom_wanted--;
+    }
+}
+void rom_reader() {
+    for (size_t c = 0; c * kChunk < rom_len; c++) {
+        while (rom_wanted.load()) usleep(1000);
+        std::lock_guard lock{ rom_mutex };
+        rom_chunk(c);
+    }
+    rom_all.store(true, std::memory_order_release);
+    close(rom_fd); rom_fd = -1;
+    arm_boot_mark("whole ROM read");
+}
+}
 
 bool recomp::is_rom_loaded() {
-    return !rom.empty();
+    return rom_len != 0;
 }
 
 void recomp::set_rom_contents(std::vector<uint8_t>&& new_rom) {
-    rom = std::move(new_rom);
+    rom_vec = std::move(new_rom);
+    rom_ptr = rom_vec.data(); rom_len = rom_vec.size();
+}
+
+// takes the file over; false when there is no memory for it
+bool recomp::set_rom_file(int fd, size_t size) {
+    void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return false;
+    rom_have = std::make_unique<std::atomic<uint8_t>[]>(size / kChunk + 1);
+    for (size_t i = 0; i <= size / kChunk; i++) rom_have[i].store(0);
+    rom_ptr = (uint8_t*)p; rom_len = size; rom_fd = fd;
+    rom_all.store(false);
+    std::thread(rom_reader).detach();
+    return true;
 }
 
 std::span<const uint8_t> recomp::get_rom() {
-    return rom;
+    rom_need(0, rom_len);
+    return { rom_ptr, rom_len };
 }
 
 constexpr uint32_t k1_to_phys(uint32_t addr) {
@@ -71,7 +138,8 @@ void recomp::do_rom_read(uint8_t* rdram, gpr ram_address, uint32_t physical_addr
     // TODO handle misaligned DMA
     assert((physical_addr & 0x1) == 0 && "Only PI DMA from aligned ROM addresses is currently supported");
     assert((ram_address & 0x7) == 0 && "Only PI DMA to aligned RDRAM addresses is currently supported");
-    uint8_t* rom_addr = rom.data() + physical_addr - recomp::rom_base;
+    rom_need(physical_addr - recomp::rom_base, num_bytes);
+    uint8_t* rom_addr = rom_ptr + physical_addr - recomp::rom_base;
     for (size_t i = 0; i < num_bytes; i++) {
         MEM_B(i, ram_address) = *rom_addr;
         rom_addr++;
@@ -81,7 +149,8 @@ void recomp::do_rom_read(uint8_t* rdram, gpr ram_address, uint32_t physical_addr
 void recomp::do_rom_pio(uint8_t* rdram, gpr ram_address, uint32_t physical_addr) {
     assert((physical_addr & 0x3) == 0 && "PIO not 4-byte aligned in device, currently unsupported");
     assert((ram_address & 0x3) == 0 && "PIO not 4-byte aligned in RDRAM, currently unsupported");
-    uint8_t* rom_addr = rom.data() + physical_addr - recomp::rom_base;
+    rom_need(physical_addr - recomp::rom_base, 4);
+    uint8_t* rom_addr = rom_ptr + physical_addr - recomp::rom_base;
     MEM_B(0, ram_address) = *rom_addr++;
     MEM_B(1, ram_address) = *rom_addr++;
     MEM_B(2, ram_address) = *rom_addr++;

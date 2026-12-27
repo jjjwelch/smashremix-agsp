@@ -1,3 +1,6 @@
+#include <sys/stat.h>
+#include <unistd.h>
+#include <fcntl.h>
 // start.cpp -- boots the recompiled game on the console: ROM from a file, no mod loader, a 32-bit address space.
 // Adapted from librecomp's recomp.cpp (N64ModernRuntime, MIT): the game-list, mod and launcher parts are gone.
 #include <atomic>
@@ -148,6 +151,17 @@ static bool normalise_rom(std::vector<uint8_t>& r) {
 }
 
 bool recomp_load_rom(const char* path) {
+    // the usual case, a big-endian file: it is read while the game already runs
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        uint8_t m[4]; struct stat st;
+        if (read(fd, m, 4) == 4 && fstat(fd, &st) == 0 && st.st_size >= 0x101000 && (st.st_size & 3) == 0 && m[0] == 0x80 && m[1] == 0x37 && m[2] == 0x12 && m[3] == 0x40 &&
+            recomp::set_rom_file(fd, (size_t)st.st_size)) {
+            arm_log("rom: %s, %u bytes, read while the game starts\n", path, (unsigned)st.st_size);
+            return true;
+        }
+        close(fd);
+    }
     std::vector<uint8_t> rom = read_file(path);
     if (rom.empty()) { arm_log("rom: cannot read %s\n", path); return false; }
     if (!normalise_rom(rom)) { arm_log("rom: %s is not an N64 ROM\n", path); return false; }
