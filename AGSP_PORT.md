@@ -125,6 +125,18 @@ N64Recomp emitted at most one branch label per instruction, and labels pointing 
 ### Picture size (December 27)
 `renderheight`/`renderwidth` (0: as wide as it is shown) replace `renderscale`, which still works alone. `stretch=1` fills the screen, `border=0` crops the
 game's ten black pixels (from the scissors a picture used, so a scene that uses more keeps it). Pictures over 640x480 are 16-bit (`rgb565`).
-For the Mali: each picture starts with a full glClear (colour only when the game's first draw is a fill over all it shows; a black fill is then left
-out) and the depth is discarded at its end, so nothing old is read back or written out. gfxtest: GT_WIN=1280x720 GT_renderheight=720 GT_stretch=1 GT_border=0;
-all 100 saved lists and 79 in sequence are unchanged at the old size.
+gfxtest: GT_WIN=1280x720 GT_renderheight=720 GT_stretch=1 GT_border=0.
+
+### The drawing on a thread of its own (fix48)
+At 1280x720 fix47 drew 18-23 pictures a second and the game fell to 50 of its 60 steps: one thread read the list, drew it and waited for the screen, with the
+game waiting behind it, and each picture was drawn into a texture and then copied. Now (`runtime/src/renderer_gles.cpp`):
+* The graphics thread only reads the lists into a `Frame` (vertices, indices, states; textures and shaders by number) and reports them done. When the video
+  interface shows that frame buffer, the Frame goes to the drawing thread, which owns GL. One may wait; while one does, the next lists are left out
+  (`busy()` in ultramodern's events.cpp), so the game always makes its 60 steps. `frameskip=0`: nothing is left out, the game waits.
+* Drawn as large as it is shown, a picture goes straight to the window; smaller, to one texture and from there to the window.
+* A picture starts with a full clear and the depth is discarded: nothing old is read back into the Mali's tiles.
+* Fewer draws (a fight 120 -> 59, stage strips 95 -> 33): viewports are worked into the vertices, solid depth-tested draws with the same state are joined,
+  rectangles outside the scissor go, and rectangles that differ only in their picture (background strips, texts, icons) are put on a common sheet.
+* Tests: gfxtest pictures of 100 saved lists, single, repeated and in sequence, equal the old ones but for the fighter in the magnifying glass (placed
+  to a fraction of a pixel now); -fsanitize=thread is clean with GT_renderthread=1; `tools/gfxtest/link_full.py` runs the whole program under
+  qemu-arm with an off-screen screen (SB_PACE=3: a screen that shows 20 pictures a second).

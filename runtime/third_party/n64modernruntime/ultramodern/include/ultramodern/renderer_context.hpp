@@ -88,6 +88,10 @@ namespace ultramodern {
                 virtual void finish_dl() {}
                 // a display list that is not going to be drawn because drawing is behind (see the graphics thread)
                 virtual void skip_dl(const OSTask* task) { (void)task; }
+                // a picture is waiting to be drawn already: the next display list may as well be left out
+                virtual bool busy() { return false; }
+                // the drawing has a thread of its own (which then looks after arm_window_quit_check)
+                virtual bool own_thread() const { return false; }
                 virtual void send_dummy_workload(uint32_t fb_address) = 0;
                 virtual void update_screen() = 0;
                 virtual void shutdown() = 0;

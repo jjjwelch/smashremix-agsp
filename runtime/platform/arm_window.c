@@ -63,7 +63,7 @@ int arm_window_open(int *w, int *h)
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);      /* the picture has its own off-screen target */
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);     /* (drawn straight to the screen at full size) */
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
     sWin = SDL_CreateWindow("Smash Remix", 0, 0, 0, 0,
