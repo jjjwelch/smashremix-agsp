@@ -71,7 +71,17 @@ static bool script_input(int n, uint16_t* b, float* x, float* y) {
     for (auto& e : sc) if ((int)e[4] == n && e[0] <= cur) a = &e;
     *b = a ? (uint16_t)(*a)[1] : 0; *x = a ? (*a)[2] : 0; *y = a ? (*a)[3] : 0; return true;
 }
+// The game has a copy protection that looks for the traces of the N64's boot chip in the RSP's memory, which is not there on this console.
+// It does not say anything, but after 22, 43, 69 and 93 starts it switches on one penalty each, for good, in the save file: random knockback, the
+// stick at half its range (nobody can run or smash any more), 1P always as Mario, VS always on Peach's Castle. Tell it that all is well, and
+// take back what it has already set. (gSYMainImemOK, gSYMainDmemOK; gSCManagerBackupData.error_flags, next saved with the rest.)
+static void no_penalties(uint8_t* m) {
+    m[0x44D40 ^ 3] = m[0x44D41 ^ 3] = 1;
+    uint8_t& f = m[0xA4AC2 ^ 3];
+    if (f) { arm_log("save: penalties of the copy protection taken back:%s%s%s%s (start number %d)\n", f & 1 ? " random knockback" : "", f & 2 ? " half stick" : "", f & 4 ? " always Mario" : "", f & 8 ? " always Peach's Castle" : "", m[0xA4AC3 ^ 3]); f = 0; }
+}
 static bool get_input(int n, uint16_t* b, float* x, float* y) {
+    if (remix_rdram) no_penalties(remix_rdram);
     static SmashPad rules;
     PadState st;
     if (n < pad_count()) { if (!pad_state(n, &st)) return false; if (remix_rdram) rules.apply(remix_rdram, n, st, b, x, y); else { *b = st.buttons; *x = st.x; *y = st.y; } return true; }
