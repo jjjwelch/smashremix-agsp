@@ -15,6 +15,7 @@ extern "C" {
 void arm_log(const char* f, ...) { va_list a; va_start(a, f); vfprintf(stderr, f, a); va_end(a); }
 int arm_cfg_int(const char* k, int d) { const char* e = getenv("GT_SCALE"); return (!strcmp(k, "renderscale") && e) ? atoi(e) : d; }
 void arm_frame_presented(void) {}
+void arm_boot_mark(const char*) {}
 int arm_window_open(int* w, int* h) {
     EGLDisplay d = eglGetDisplay(EGL_DEFAULT_DISPLAY); eglInitialize(d, 0, 0); eglBindAPI(EGL_OPENGL_ES_API);
     EGLint ca[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
@@ -27,7 +28,6 @@ int arm_window_open(int* w, int* h) {
     *w = W; *h = H; return 0;
 }
 void arm_window_swap(void) {
-extern "C" void arm_boot_mark(const char*) {}
     std::vector<uint8_t> px((size_t)W * H * 4); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
     FILE* f = fopen(outfn, "wb"); fprintf(f, "P6\n%d %d\n255\n", W, H);
     for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(&px[((size_t)y * W + x) * 4], 1, 3, f);
