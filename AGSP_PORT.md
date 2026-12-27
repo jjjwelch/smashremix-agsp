@@ -133,6 +133,8 @@ game waiting behind it, and each picture was drawn into a texture and then copie
 * The graphics thread only reads the lists into a `Frame` (vertices, indices, states; textures and shaders by number) and reports them done. When the video
   interface shows that frame buffer, the Frame goes to the drawing thread, which owns GL. One may wait; while one does, the next lists are left out
   (`busy()` in ultramodern's events.cpp), so the game always makes its 60 steps. `frameskip=0`: nothing is left out, the game waits.
+* fix49: a list is read even while a picture waits, and takes its place, unless the one being drawn has only just begun. Leaving it out whenever one waited
+  gave 40 pictures a second in menus that take 16 ms (seen in fix48's log; SB_WORK=14 in the test program shows it: 36 before, 59 after).
 * Drawn as large as it is shown, a picture goes straight to the window; smaller, to one texture and from there to the window.
 * A picture starts with a full clear and the depth is discarded: nothing old is read back into the Mali's tiles.
 * Fewer draws (a fight 120 -> 59, stage strips 95 -> 33): viewports are worked into the vertices, solid depth-tested draws with the same state are joined,
@@ -140,3 +142,4 @@ game waiting behind it, and each picture was drawn into a texture and then copie
 * Tests: gfxtest pictures of 100 saved lists, single, repeated and in sequence, equal the old ones but for the fighter in the magnifying glass (placed
   to a fraction of a pixel now); -fsanitize=thread is clean with GT_renderthread=1; `tools/gfxtest/link_full.py` runs the whole program under
   qemu-arm with an off-screen screen (SB_PACE=3: a screen that shows 20 pictures a second).
+* On the console fix48 made all 60 steps a second at 1280x720, with 33-39 pictures (fix47: 50 steps, 18-20 pictures).

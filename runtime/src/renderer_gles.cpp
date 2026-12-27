@@ -138,8 +138,15 @@ public:
         return true;
     }
     bool own_thread() const override { return threaded; }
-    // a picture is waiting for its turn already: another one now would only be thrown away
-    bool busy() override { if (!threaded || wait_all) return false; std::lock_guard<std::mutex> l(mu); return slot_full; }
+    // Reading the next list would be for nothing: a picture is waiting already, and the one being drawn has only just begun, going by how long the
+    // last ones took. (Otherwise it is read, and takes the waiting one's place if that is still there: always leaving it out when one waits cost every
+    // third picture even where the chip keeps up, as the screen's beat and the game's fall together.)
+    bool busy() override {
+        if (!threaded || wait_all) return false;
+        std::lock_guard<std::mutex> l(mu);
+        return slot_full && drawing_since && (int64_t)(drawing_since + us_picture - now_us()) > 25000;
+    }
+    uint64_t drawing_since = 0; uint32_t us_picture = 0;        // (mu)
 
     // ------------------------------------------------------------------ the drawing thread
     // The game's side (display lists) only collects; GL is this thread's alone. At most one picture waits while one is drawn, and a newer one takes
@@ -160,11 +167,11 @@ public:
                 std::unique_lock<std::mutex> l(mu);
                 cv.wait_for(l, std::chrono::milliseconds(50), [this] { return slot_full || job || stop; });
                 if (stop) return;
-                if (job) j = job; else if (slot_full) { f = std::move(slot); slot = nullptr; slot_full = false; show = true; }
+                if (job) j = job; else if (slot_full) { f = std::move(slot); slot = nullptr; slot_full = false; show = true; drawing_since = now_us(); }
             }
             if (j) { (*j)(); { std::lock_guard<std::mutex> l(mu); job = nullptr; } cv.notify_all(); continue; }
             arm_window_quit_check();
-            if (show) { cv.notify_all(); present(f.get()); std::lock_guard<std::mutex> l(mu); f = nullptr; }
+            if (show) { cv.notify_all(); present(f.get()); std::lock_guard<std::mutex> l(mu); f = nullptr; us_picture = (us_picture * 3 + (uint32_t)(now_us() - drawing_since)) / 4; drawing_since = 0; }
         }
     }
     void with_gl(const std::function<void()>& f) {
