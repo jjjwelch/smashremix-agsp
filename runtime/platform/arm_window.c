@@ -16,6 +16,7 @@
 #endif
 #include <SDL_syswm.h>
 #include <GLES2/gl2.h>
+#include "loading_picture.h"
 
 #include "arm_glue.h"
 #include "arm_window.h"
@@ -103,39 +104,13 @@ void *arm_window_proc(const char *name)
 /* ---- the picture while the game starts: the television loses its signal when nothing is shown for a few seconds */
 void arm_window_loading(void)
 {
-    /* 5x7 letters, one byte a row */
-    static const unsigned char font[7][7] = {
-        { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F },   /* L */
-        { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E },   /* O */
-        { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 },   /* A */
-        { 0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E },   /* D */
-        { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E },   /* I */
-        { 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 },   /* N */
-        { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F },   /* G */
-    };
-    int px = sH / 90, x0, y0, n, r, c, k;
+    int k;
 
-    if (px < 1)
-        px = 1;
-    x0 = (sW - (7 * 6 - 1) * px) / 2;
-    y0 = (sH + 7 * px) / 2;
+    /* the console's own LOADING... picture (loading_picture.h: from its firmware) */
     for (k = 0; k < 2; k++)             /* both buffers, so that whichever is shown is right */
     {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glDisable(GL_SCISSOR_TEST);
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glEnable(GL_SCISSOR_TEST);
-        glClearColor(0.75f, 0.75f, 0.75f, 1);
-        for (n = 0; n < 7; n++)
-            for (r = 0; r < 7; r++)
-                for (c = 0; c < 5; c++)
-                    if (font[n][r] >> (4 - c) & 1)
-                    {
-                        glScissor(x0 + (n * 6 + c) * px, y0 - (r + 1) * px, px, px);
-                        glClear(GL_COLOR_BUFFER_BIT);
-                    }
-        glDisable(GL_SCISSOR_TEST);
+        loading_draw_gl(sW, sH);
         SDL_GL_SwapWindow(sWin);
     }
     glFinish();
