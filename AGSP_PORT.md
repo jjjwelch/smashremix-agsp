@@ -143,3 +143,4 @@ game waiting behind it, and each picture was drawn into a texture and then copie
   to a fraction of a pixel now); -fsanitize=thread is clean with GT_renderthread=1; `tools/gfxtest/link_full.py` runs the whole program under
   qemu-arm with an off-screen screen (SB_PACE=3: a screen that shows 20 pictures a second).
 * On the console fix48 made all 60 steps a second at 1280x720, with 33-39 pictures (fix47: 50 steps, 18-20 pictures).
+* On the console fix49 made 45-48 pictures a second in fights and 45-55 in menus at 1280x720, all 60 steps.
