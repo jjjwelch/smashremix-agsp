@@ -23,3 +23,5 @@ build/original/*.txt
 
 # Python (scripts)
 *.pyc
+# finer textures (hdpack.py)
+*hd.dat

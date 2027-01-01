@@ -31,6 +31,7 @@
 extern "C" {
 #include "arm_glue.h"
 #include "arm_window.h"
+#include "tex_hd.h"
 
 std::atomic<int> g_dl_n{0}, g_pres_n{0};
 static const bool g_dbg = getenv("GFX_DEBUG") != nullptr, g_dbg_cmds = getenv("GFX_CMDS") != nullptr, g_dbg_lights = getenv("GFX_LIGHTS") != nullptr, g_dbg_targets = getenv("REMIX_TARGETS") != nullptr, g_dbg_uv = getenv("GFX_UV") != nullptr, g_dbg_texdump = getenv("GFX_TEXDUMP") != nullptr;
@@ -84,7 +85,7 @@ struct ShaderKey {
 struct ShaderKeyHash { size_t operator()(const ShaderKey& k) const { return (size_t)(k.cw0 * 2654435761u ^ k.cw1 * 40503u ^ k.mode * 97u ^ k.blend * 31u); } };
 
 struct Prog { ShaderKey key; GLuint id; GLint loc[24]; float cur[8][4]; bool has[8]; };
-struct TexEntry { uint32_t id; int w, h; uint32_t used; };
+struct TexEntry { uint32_t id; int w, h; uint32_t used; uint32_t fine = 0; };      // fine: a finer picture's bytes
 inline uint8_t repeat_period(uint8_t cm, uint8_t mask) { return (cm & 2) || !mask ? 0 : (cm & 1) ? 2 : 1; }
 
 // everything a draw needs besides its vertices; compared as a whole, so colours the shader does not read are left zero
@@ -110,7 +111,7 @@ struct Frame {
 typedef std::shared_ptr<Frame> FrameP;
 // a texture to make (px) or to let go
 typedef std::shared_ptr<std::vector<uint32_t>> PixelsP;
-struct TexJob { uint32_t id; int w, h; bool linear; GLint ws, wt; PixelsP px; };
+struct TexJob { uint32_t id; int w, h; bool linear; GLint ws, wt; PixelsP px; bool fine = false; HdPic hd = {}; };      // fine: a finer picture instead (tex_hd.h), which stays where it is
 
 // ------------------------------------------------------------------------------------------------ renderer
 uint32_t gfxtest_skipped_ = 0, gfxtest_target_ = 0;      // last frame buffer drawn to (for the off-line test)
@@ -119,7 +120,9 @@ public:
     GlesRenderer(uint8_t* rdram_) : rdram(rdram_) {
         setup_result = SetupResult::Success;
         chosen_api = GraphicsApi::Auto;
-        threaded = arm_cfg_int("renderthread", 1) != 0; wait_all = arm_cfg_int("frameskip", 2) <= 0;
+        threaded = arm_cfg_int("renderthread", 1) != 0; tex_log = arm_cfg_int("texlog", 0);
+        if (arm_cfg_int("hdtextures", 1) && (hd_count = hd_open("remixhd.dat")) != 0) arm_log("hd: %d finer pictures\n", hd_count);
+        wait_all = arm_cfg_int("frameskip", 2) <= 0;
         if (!threaded) { ok = gl_begin(); return; }
         drawer = std::thread([this] { draw_thread(); });
         std::unique_lock<std::mutex> l(mu);
@@ -680,6 +683,45 @@ private:
         return true;
     }
 
+    // ---- finer pictures, from a file made of a texture pack for emulators (tex_hd.h). The pack's names are sums of a texture's texels as they lie in the
+    // N64's memory, which is laid out here as it is there: 32-bit words in this machine's order, read from wherever a row happens to start.
+    int hd_count = 0, tex_log = 0; uint32_t hd_bytes = 0;
+    uint32_t texel_sum(uint32_t src, int siz, int w, int h, uint32_t stride) const {
+        const int line = (w << siz) >> 1; uint32_t c = 0, e = 0;
+        for (int y = h - 1; y >= 0; y--, src += stride) {
+            if (src + (uint32_t)line + 4 > 0x1000000u) return 0;
+            for (int x = line - 4; x >= 0; x -= 4) { uint32_t v; memcpy(&v, rdram + src + x, 4); e = v ^ (uint32_t)x; c = ((c << 4) | (c >> 28)) + e; }
+            c += e ^ (uint32_t)y;
+        }
+        return c;
+    }
+    uint32_t palette_sum(const Tile& t, uint32_t src, int w, int h, uint32_t stride) const {       // of as much of it as the texels use
+        int most = 0; const int line = (w << t.siz) >> 1, all = t.siz == SIZ_4 ? 15 : 255;
+        for (int y = 0; y < h && most < all; y++) for (int x = 0; x < line; x++) { const int v = rd8(src + (uint32_t)y * stride + x); if (t.siz == SIZ_4) most = std::max(most, std::max(v >> 4, v & 15)); else most = std::max(most, v); }
+        uint32_t words[130]; const int first = t.siz == SIZ_4 ? t.palette * 16 : 0;
+        for (int i = 0; i < 130; i++) words[i] = (uint32_t)tlut[(first + i * 2) & 255] << 16 | tlut[(first + i * 2 + 1) & 255];
+        uint32_t c = 0, e = 0;
+        for (int x = (most + 1) * 2 - 4; x >= 0; x -= 4) { uint32_t v; memcpy(&v, (const uint8_t*)words + x, 4); e = v ^ (uint32_t)x; c = ((c << 4) | (c >> 28)) + e; }
+        return c + e;
+    }
+    bool finer(int ti, HdPic& p, int& w, int& h) {
+        const Tile& t = tiles[ti & 7]; Load ld; uint32_t stride; if (!tile_load(t, ld)) return false;
+        tile_dims(t, ld, w, h, stride);
+        if (t.fmt == FMT_CI && !((omH >> 14) & 2)) return false;
+        if (t.masks && (1 << t.masks) < w) w = 1 << t.masks;
+        if (t.maskt && (1 << t.maskt) < h) h = 1 << t.maskt;
+        const uint32_t most = (stride * 2) >> t.siz; if ((uint32_t)w > most) w = (int)most;
+        for (int k = 0; k < 4; k++) {       // (a picture's tile can be a texel wider or higher than what is drawn of it, and the emulators add up the latter)
+            const int cw = w - (k & 1), ch = h - (k == 1 || k == 2);
+            if ((cw != w && !(w & 1)) || (ch != h && !(h & 1)) || cw < 2 || ch < 1) continue;
+            const uint32_t c = texel_sum(ld.src, t.siz, cw, ch, stride), pal = t.fmt == FMT_CI ? palette_sum(t, ld.src, cw, ch, stride) : 0;
+            const bool there = hd_find(c, pal, t.fmt, t.siz, &p) && p.kind < HD_ROW8;
+            if (tex_log) arm_log("tex: %08X %d %d %dx%d %08X stride %d%s%s\n", c, t.fmt, t.siz, cw, ch, pal, (int)stride, ld.block ? "" : " tile", there ? " there" : "");
+            if (there) { w = cw; h = ch; return true; }
+        }
+        return false;
+    }
+
     uint32_t get_texture(int ti, int& w, int& h) {
         // 1. this frame already used the same tile set-up: same texture, nothing to look at
         const Tile& T = tiles[ti & 7]; Load L; if (!tile_load(T, L)) return 0;
@@ -695,7 +737,20 @@ private:
         if (!raw_key(ti, rk)) return 0;
         auto it = texcache.find(rk);
         if (it != texcache.end()) { it->second.used = frame_no; w = it->second.w; h = it->second.h; m = Memo{ k0, k1, frame_no, it->second.id, w, h }; return it->second.id; }
-        // 3. new: decode and upload
+        // 3. new: a finer picture of it
+        HdPic hp;
+        if ((hd_count || tex_log) && finer(ti, hp, w, h)) {
+            auto way = [](uint8_t cm, uint8_t mask) -> GLint { return !mask ? GL_CLAMP_TO_EDGE : (cm & 1) ? GL_MIRRORED_REPEAT : (cm & 2) ? GL_CLAMP_TO_EDGE : GL_REPEAT; };
+            const int fw = ((T.lrs - T.uls) >> 2) + 1, fh = ((T.lrt - T.ult) >> 2) + 1;        // (one that is clamped after some repeats is repeated by the chip)
+            auto past = [&](uint8_t cm, uint8_t mask, int full, int have) -> GLint { return (cm & 2) && mask && full > have + 1 ? ((cm & 1) ? GL_MIRRORED_REPEAT : GL_REPEAT) : (cm & 2) ? GL_CLAMP_TO_EDGE : way(cm, mask); };
+            TexJob j{ next_tex++, hp.w, hp.h, true, past(T.cms, T.masks, fw, w), past(T.cmt, T.maskt, fh, h), std::make_shared<std::vector<uint32_t>>() }; j.fine = true; j.hd = hp;
+            const uint32_t id = j.id;
+            { std::lock_guard<std::mutex> l(mu); texq.push_back(std::move(j)); }
+            texcache[rk] = TexEntry{ id, w, h, frame_no, hp.bytes }; hd_bytes += hp.bytes;
+            m = Memo{ k0, k1, frame_no, id, w, h }; tex_new++;
+            return id;
+        }
+        // or decode and upload
         std::vector<uint32_t> px;
         if (!decode_tile(ti, px, w, h)) return 0;
         const Tile& t = tiles[ti & 7];
@@ -737,9 +792,18 @@ private:
             if (!j.px) { glDeleteTextures(1, &gltex[j.id]); gltex[j.id] = 0; continue; }
             if (gltex.size() <= j.id) gltex.resize(j.id + 256, 0);
             glGenTextures(1, &gltex[j.id]); glBindTexture(GL_TEXTURE_2D, gltex[j.id]);
+            if (j.fine) {
+                const uint8_t* d = (const uint8_t*)j.hd.data; int w = j.hd.w, h = j.hd.h;
+                for (int k = 0; k < j.hd.levels; k++) {
+                    const int n = j.hd.kind == HD_ETC1 ? (w + 3) / 4 * ((h + 3) / 4) * 8 : w * h * 2;
+                    if (j.hd.kind == HD_ETC1) glCompressedTexImage2D(GL_TEXTURE_2D, k, j.hd.format, w, h, 0, n, d);
+                    else glTexImage2D(GL_TEXTURE_2D, k, (GLint)j.hd.format, w, h, 0, j.hd.format, j.hd.type, d);
+                    d += n; w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1;
+                }
+            } else
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, j.w, j.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, j.px->data());
             const GLint f = j.linear ? GL_LINEAR : GL_NEAREST;
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, j.fine && j.hd.levels > 1 ? GL_LINEAR_MIPMAP_NEAREST : f); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, j.ws); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, j.wt);
         }
     }
@@ -750,8 +814,9 @@ private:
         F = nullptr; for (auto& v : vtx) v.gi = -1;
         st_dirty = true; cur_tile = -1;
         // textures nobody used for ten seconds go, so the set never has to be thrown away as a whole
-        if (texcache.size() > 1200 && frame_no % 64 == 0)
-            for (auto it = texcache.begin(); it != texcache.end();) if (frame_no - it->second.used > 600) { { std::lock_guard<std::mutex> l(mu); texq.push_back(TexJob{ it->second.id, 0, 0, false, 0, 0, {} }); } pieces.erase(it->second.id); it = texcache.erase(it); } else ++it;
+        const uint32_t age = hd_bytes > 56u << 20 ? 60 : hd_bytes > 32u << 20 ? 300 : 600;      // (finer pictures are many times as large)
+        if ((texcache.size() > 1200 || age < 600) && frame_no % 64 == 0)
+            for (auto it = texcache.begin(); it != texcache.end();) if (frame_no - it->second.used > age) { hd_bytes -= it->second.fine; { std::lock_guard<std::mutex> l(mu); texq.push_back(TexJob{ it->second.id, 0, 0, false, 0, 0, {} }); } pieces.erase(it->second.id); it = texcache.erase(it); } else ++it;
     }
 
     // choose (or recycle) the picture for the current colour image

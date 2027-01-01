@@ -144,3 +144,15 @@ game waiting behind it, and each picture was drawn into a texture and then copie
   qemu-arm with an off-screen screen (SB_PACE=3: a screen that shows 20 pictures a second).
 * On the console fix48 made all 60 steps a second at 1280x720, with 33-39 pictures (fix47: 50 steps, 18-20 pictures).
 * On the console fix49 made 45-48 pictures a second in fights and 45-55 in menus at 1280x720, all 60 steps.
+
+### Building it again from nothing (January 1, 2027: gives the released fix49's program, function for function)
+1. `roms/ssb.rom` (the vanilla US ROM), `sh tools/arm/build_rom.sh` -> `ssb64asm.z64`; then the labels: `bass -create -o x.z64 -sym /tmp/remix.sym main.asm`.
+2. N64Recomp (598ce20) with `tools/recomp/n64recomp-remix.patch`, `ninja N64RecompCLI`; the decomp (2a299c082).
+3. `gen_symbols.py --decomp DIR --rom ssb64asm.z64 --out W` -- the **Remix** ROM, not the vanilla one: with that, eleven overlays come out with other
+   function starts. Its `symbols.toml` is `symbols.vanilla.toml` for what follows; `tools/recomp/inputs/*` and `us.toml` (from `us.toml.example`) go into W.
+4. `iterate.sh W W/symbols.vanilla.toml ssb64asm.z64 /tmp/remix.sym` (one pass, 0 errors), `postfix.sh W/RecompiledFuncs`, `build_remix.py W/RecompiledFuncs OUT SDL`.
+
+### Finer textures (fix50)
+`remixhd.dat`, made by `tools/arm/hdpack.py PACK remixhd.dat --max 256 --not "^Ports|^rt64"` from a texture pack for emulators (GhostlyDark's SSB Reloaded, which
+has pictures for Remix too), is looked up when a texture is first used: by the sum of its texels in the N64's memory, and its palette's. `hdtextures=0`: without.
+`texlog=1`: every texture, and whether there is a finer one. They don't go on the common sheets: a fight has about 20 more draws.
